@@ -1,0 +1,1852 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ARVUM — Smarter irrigation. Stronger harvests.</title>
+    <meta
+      name="description"
+      content="ARVUM is a farmer-controlled precision irrigation advisory prototype for smallholder table grape farmers in Nashik, Maharashtra, India."
+    />
+
+    <!-- Typography (Google Fonts; internet required for external font & CDN assets) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            fontFamily: {
+              display: ['"Plus Jakarta Sans"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+              sans: ['"DM Sans"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+              mono: ['"IBM Plex Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+            },
+            colors: {
+              forest: '#064e3b',
+              emeraldBrand: '#10b981',
+            },
+          },
+        },
+      };
+    </script>
+
+    <!-- React 18, React DOM 18 & Babel Standalone CDN -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+      html {
+        font-family: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+        background-color: #f8fafc;
+        color: #0f172a;
+      }
+      .tabular-nums {
+        font-variant-numeric: tabular-nums;
+      }
+      input[type='range'].arvum-slider {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 100%;
+        height: 6px;
+        border-radius: 9999px;
+        background: #e2e8f0;
+        outline: none;
+      }
+      input[type='range'].arvum-slider:focus-visible {
+        box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.28);
+      }
+      input[type='range'].arvum-slider::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 18px;
+        height: 18px;
+        border-radius: 9999px;
+        background: #064e3b;
+        border: 2px solid #ffffff;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+        cursor: pointer;
+        transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      input[type='range'].arvum-slider::-webkit-slider-thumb:hover {
+        transform: scale(1.1);
+      }
+      input[type='range'].arvum-slider::-moz-range-thumb {
+        width: 18px;
+        height: 18px;
+        border-radius: 9999px;
+        background: #064e3b;
+        border: 2px solid #ffffff;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+        cursor: pointer;
+      }
+      input[type='range'].arvum-slider:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation-duration: 0.01ms !important;
+          transition-duration: 0.01ms !important;
+        }
+      }
+    </style>
+  </head>
+  <body class="bg-[#f8fafc] text-[#0f172a] antialiased">
+    <div id="root"></div>
+
+    <script type="text/babel">
+      const { useState, useEffect, useMemo, useRef } = React;
+
+      /* =========================================================================
+       * 1. SIMULATION DATA (Isolated for future ESP32 telemetry replacement)
+       * ========================================================================= */
+      const REGION_LABEL = 'Nashik, Maharashtra, India';
+      const PROTOTYPE_LABEL = 'Prototype Demonstration';
+      const SYSTEM_STATUS_LABEL = 'System Active · Demo Telemetry Mode';
+      const WEATHER_BANNER_LABEL = 'Demonstration Weather Data · Nashik Station Simulated';
+      const RAINFALL_OPTIONS = [0, 2, 10];
+
+      const FAULT_PRESETS = {
+        LOW_ANOMALY: {
+          label: 'Unrealistic Low (2%)',
+          value: 2,
+          description: 'Simulates a disconnected or dry-air probe reading.',
+        },
+        HIGH_ANOMALY: {
+          label: 'Unrealistic High (98%)',
+          value: 98,
+          description: 'Simulates a shorted cable or flooded sensor housing.',
+        },
+      };
+
+      const INITIAL_PLOTS = [
+        {
+          id: 'plot-a',
+          code: 'Plot A',
+          name: 'North Plot',
+          crop: 'Table Grapes',
+          growthStage: 'Vegetative Stage',
+          defaultThreshold: 30,
+          defaultMoisture: 26,
+          areaLabel: 'Simulated vineyard block · Zone N1',
+          sensorNodeId: 'SIM-NODE-N1',
+          history: [
+            { day: 'Mon', moisture: 38 },
+            { day: 'Tue', moisture: 35 },
+            { day: 'Wed', moisture: 33 },
+            { day: 'Thu', moisture: 31 },
+            { day: 'Fri', moisture: 29 },
+            { day: 'Sat', moisture: 27 },
+            { day: 'Sun', moisture: 26 },
+          ],
+        },
+        {
+          id: 'plot-b',
+          code: 'Plot B',
+          name: 'South Plot',
+          crop: 'Table Grapes',
+          growthStage: 'Shoot Growth Stage',
+          defaultThreshold: 35,
+          defaultMoisture: 42,
+          areaLabel: 'Simulated vineyard block · Zone S1',
+          sensorNodeId: 'SIM-NODE-S1',
+          history: [
+            { day: 'Mon', moisture: 49 },
+            { day: 'Tue', moisture: 47 },
+            { day: 'Wed', moisture: 45 },
+            { day: 'Thu', moisture: 44 },
+            { day: 'Fri', moisture: 43 },
+            { day: 'Sat', moisture: 42 },
+            { day: 'Sun', moisture: 42 },
+          ],
+        },
+      ];
+
+      const BASE_WEATHER_BY_RAINFALL = {
+        0: {
+          stationName: 'Nashik Station Simulated',
+          location: 'Nashik',
+          temperatureC: 32,
+          humidityPct: 48,
+          windSpeedKmh: 14,
+          conditions: 'Partly Cloudy',
+          sourceLabel: WEATHER_BANNER_LABEL,
+        },
+        2: {
+          stationName: 'Nashik Station Simulated',
+          location: 'Nashik',
+          temperatureC: 30,
+          humidityPct: 62,
+          windSpeedKmh: 17,
+          conditions: 'Scattered Cloud',
+          sourceLabel: WEATHER_BANNER_LABEL,
+        },
+        10: {
+          stationName: 'Nashik Station Simulated',
+          location: 'Nashik',
+          temperatureC: 27,
+          humidityPct: 81,
+          windSpeedKmh: 22,
+          conditions: 'Rain Forecast',
+          sourceLabel: WEATHER_BANNER_LABEL,
+        },
+      };
+
+      function getSimulatedWeather(rainfallForecastMm) {
+        return {
+          ...BASE_WEATHER_BY_RAINFALL[rainfallForecastMm],
+          rainfallForecastMm,
+        };
+      }
+
+      /* =========================================================================
+       * 2. DETERMINISTIC RULE-BASED RECOMMENDATION ENGINE
+       * ========================================================================= */
+      function evaluatePlotRecommendation(moisture, cropThreshold, rainfallForecast) {
+        // Rule 1 — Sensor integrity
+        if (moisture <= 5 || moisture >= 95) {
+          return {
+            status: 'REVIEW',
+            explanation:
+              'Sensor integrity anomaly. Verify the reading before making an irrigation decision.',
+            triggeredRule: 1,
+            ruleLabel: 'Rule 1 · Sensor integrity',
+          };
+        }
+
+        // Rule 2 — Rainfall forecast
+        if (rainfallForecast >= 5) {
+          return {
+            status: 'WAIT',
+            explanation:
+              'Rainfall is forecast. Consider delaying irrigation to avoid unnecessary water application.',
+            triggeredRule: 2,
+            ruleLabel: 'Rule 2 · Rainfall forecast',
+          };
+        }
+
+        // Rule 3 — Soil moisture at or below threshold
+        if (moisture <= cropThreshold) {
+          return {
+            status: 'IRRIGATE',
+            explanation:
+              'Soil moisture is at or below the demonstration management threshold. Review the field conditions and consider irrigation.',
+            triggeredRule: 3,
+            ruleLabel: 'Rule 3 · Below threshold',
+          };
+        }
+
+        // Rule 4 — Adequate moisture
+        return {
+          status: 'WAIT',
+          explanation: 'Soil moisture is above the demonstration management threshold.',
+          triggeredRule: 4,
+          ruleLabel: 'Rule 4 · Adequate moisture',
+        };
+      }
+
+      function getEffectiveMoisture(sliderMoisture, faultState) {
+        if (faultState.active && faultState.simulatedValue !== null) {
+          return faultState.simulatedValue;
+        }
+        return sliderMoisture;
+      }
+
+      function calculateOverviewMetrics(moistures, statuses) {
+        const monitoredPlots = moistures.length;
+        const averageMoisture =
+          monitoredPlots === 0
+            ? 0
+            : Math.round((moistures.reduce((sum, v) => sum + v, 0) / monitoredPlots) * 10) / 10;
+        const attentionCount = statuses.filter(
+          (status) => status === 'IRRIGATE' || status === 'REVIEW'
+        ).length;
+        return { monitoredPlots, averageMoisture, attentionCount };
+      }
+
+      function buildSystemIntegrityItems(plotAFault, plotBFault) {
+        return [
+          {
+            id: 'moisture-a',
+            component: 'Soil moisture — Plot A',
+            status: plotAFault ? 'Fault' : 'Simulated',
+            detail: plotAFault
+              ? 'Simulated abnormal reading active'
+              : 'Interactive demo telemetry',
+          },
+          {
+            id: 'moisture-b',
+            component: 'Soil moisture — Plot B',
+            status: plotBFault ? 'Fault' : 'Simulated',
+            detail: plotBFault
+              ? 'Simulated abnormal reading active'
+              : 'Interactive demo telemetry',
+          },
+          {
+            id: 'weather',
+            component: 'Weather data',
+            status: 'Simulated',
+            detail: 'Nashik Station Simulated',
+          },
+          {
+            id: 'crop-profile',
+            component: 'Crop profile',
+            status: 'Configured',
+            detail: 'Table Grapes baseline profiles',
+          },
+          {
+            id: 'engine',
+            component: 'Recommendation engine',
+            status: 'Active',
+            detail: 'Deterministic 4-rule evaluation',
+          },
+          {
+            id: 'esp32',
+            component: 'ESP32 hardware',
+            status: 'Not connected',
+            detail: 'No physical field nodes paired',
+          },
+          {
+            id: 'pump',
+            component: 'Pump control',
+            status: 'Not connected',
+            detail: 'Farmer retains manual authority',
+          },
+        ];
+      }
+
+      function formatDynamicDateTime(date) {
+        const datePart = date.toLocaleDateString('en-IN', {
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        });
+        const timePart = date.toLocaleTimeString('en-IN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: true,
+        });
+        return `${datePart} · ${timePart}`;
+      }
+
+      function formatReadingTimestamp(date) {
+        return date.toLocaleTimeString('en-IN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: true,
+        });
+      }
+
+      function getStatusPalette(status) {
+        switch (status) {
+          case 'IRRIGATE':
+            return {
+              label: 'IRRIGATE',
+              text: 'text-[#064e3b]',
+              bg: 'bg-emerald-50',
+              border: 'border-emerald-200',
+              dot: 'bg-[#10b981]',
+              accentHex: '#10b981',
+            };
+          case 'WAIT':
+            return {
+              label: 'WAIT',
+              text: 'text-blue-900',
+              bg: 'bg-blue-50',
+              border: 'border-blue-200',
+              dot: 'bg-blue-600',
+              accentHex: '#2563eb',
+            };
+          case 'REVIEW':
+            return {
+              label: 'REVIEW',
+              text: 'text-amber-900',
+              bg: 'bg-amber-50',
+              border: 'border-amber-200',
+              dot: 'bg-amber-500',
+              accentHex: '#d97706',
+            };
+          default:
+            return {
+              label: 'WAIT',
+              text: 'text-blue-900',
+              bg: 'bg-blue-50',
+              border: 'border-blue-200',
+              dot: 'bg-blue-600',
+              accentHex: '#2563eb',
+            };
+        }
+      }
+
+      function getIntegrityStatusClasses(status) {
+        switch (status) {
+          case 'Active':
+            return { text: 'text-[#064e3b]', dot: 'bg-[#10b981]' };
+          case 'Configured':
+            return { text: 'text-[#064e3b]', dot: 'bg-[#064e3b]' };
+          case 'Simulated':
+            return { text: 'text-blue-800', dot: 'bg-blue-600' };
+          case 'Fault':
+            return { text: 'text-amber-800', dot: 'bg-amber-500' };
+          case 'Not connected':
+            return { text: 'text-[#64748b]', dot: 'bg-slate-400' };
+          default:
+            return { text: 'text-[#64748b]', dot: 'bg-slate-400' };
+        }
+      }
+
+      /* =========================================================================
+       * 3. MODULAR UI COMPONENTS
+       * ========================================================================= */
+      function Header({ currentTime }) {
+        return (
+          <header className="border-b border-[#e2e8f0] bg-white">
+            <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 py-3.5">
+              <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
+                <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                  <div
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#064e3b] text-white"
+                    aria-hidden="true"
+                  >
+                    <svg viewBox="0 0 28 28" className="h-6 w-6" fill="none">
+                      <path
+                        d="M14 4C14 4 7 11.4 7 16.5C7 20.366 10.134 23.5 14 23.5C17.866 23.5 21 20.366 21 16.5C21 11.4 14 4 14 4Z"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path d="M14 11V20.5" stroke="#10b981" strokeWidth="1.8" strokeLinecap="round" />
+                      <path d="M14 14.5L17.5 12" stroke="#10b981" strokeWidth="1.6" strokeLinecap="round" />
+                      <path d="M14 17.2L10.5 14.7" stroke="#10b981" strokeWidth="1.6" strokeLinecap="round" />
+                    </svg>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                      <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#0f172a] leading-tight">
+                        ARVUM
+                      </h1>
+                      <span className="text-xs font-medium text-[#064e3b]">
+                        {PROTOTYPE_LABEL}
+                      </span>
+                    </div>
+                    <p className="text-xs sm:text-sm text-[#64748b] leading-snug mt-0.5">
+                      Smarter irrigation. Stronger harvests.{' '}
+                      <span className="text-slate-300" aria-hidden="true">·</span>{' '}
+                      {REGION_LABEL}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-col lg:items-end gap-0.5 border-t border-[#e2e8f0] pt-3 lg:border-t-0 lg:pt-0">
+                  <div className="text-xs font-medium text-[#064e3b] whitespace-nowrap">
+                    {SYSTEM_STATUS_LABEL}
+                  </div>
+                  <div
+                    className="font-mono text-xs text-[#64748b] tabular-nums whitespace-nowrap"
+                    aria-label="Current date and time"
+                  >
+                    {formatDynamicDateTime(currentTime)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </header>
+        );
+      }
+
+      function OverviewMetrics({
+        monitoredPlots,
+        averageMoisture,
+        weather,
+        attentionCount,
+        irrigateCount,
+        reviewCount,
+      }) {
+        const attentionBreakdown =
+          attentionCount === 0
+            ? 'All plots on WAIT status'
+            : [
+                irrigateCount > 0 ? `${irrigateCount} irrigate` : null,
+                reviewCount > 0 ? `${reviewCount} review` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ');
+
+        return (
+          <section
+            aria-label="Overview metrics"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+          >
+            <div className="rounded-xl border border-[#e2e8f0] bg-white p-4">
+              <p className="text-xs font-medium text-[#64748b]">Monitored Plots</p>
+              <p className="mt-1.5 font-display text-2xl sm:text-[28px] font-bold text-[#0f172a] tabular-nums leading-tight">
+                {monitoredPlots} Plots
+              </p>
+              <p className="mt-1 text-xs text-[#64748b]">
+                North Plot · South Plot (Table Grapes)
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-[#e2e8f0] bg-white p-4">
+              <p className="text-xs font-medium text-[#64748b]">Average Soil Moisture</p>
+              <p className="mt-1.5 font-display text-2xl sm:text-[28px] font-bold text-[#0f172a] tabular-nums leading-tight">
+                {averageMoisture.toFixed(1).replace(/\.0$/, '')}%
+              </p>
+              <p className="mt-1 text-xs text-[#64748b]">
+                Computed from simulated readings
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-[#e2e8f0] bg-white p-4">
+              <p className="text-xs font-medium text-[#64748b]">
+                Local Weather · {weather.location}
+              </p>
+              <p className="mt-1.5 font-display text-2xl sm:text-[28px] font-bold text-[#0f172a] tabular-nums leading-tight">
+                {weather.temperatureC}°C
+              </p>
+              <p className="mt-1 text-xs text-[#64748b]">
+                {weather.conditions} · Simulated
+              </p>
+            </div>
+
+            <div
+              className={`rounded-xl border p-4 transition-colors ${
+                attentionCount > 0
+                  ? reviewCount > 0
+                    ? 'border-amber-200 bg-amber-50/40'
+                    : 'border-emerald-200 bg-emerald-50/40'
+                  : 'border-[#e2e8f0] bg-white'
+              }`}
+            >
+              <p className="text-xs font-medium text-[#64748b]">Plots Requiring Attention</p>
+              <p
+                className={`mt-1.5 font-display text-2xl sm:text-[28px] font-bold tabular-nums leading-tight ${
+                  attentionCount > 0
+                    ? reviewCount > 0
+                      ? 'text-amber-900'
+                      : 'text-[#064e3b]'
+                    : 'text-[#0f172a]'
+                }`}
+              >
+                {attentionCount} {attentionCount === 1 ? 'Plot' : 'Plots'}
+              </p>
+              <p className="mt-1.5 text-xs text-[#64748b]">{attentionBreakdown}</p>
+            </div>
+          </section>
+        );
+      }
+
+      function MoistureGauge({ moisture, threshold, status, plotName }) {
+        const clampedMoisture = Math.max(0, Math.min(100, moisture));
+        const clampedThreshold = Math.max(0, Math.min(100, threshold));
+        const cx = 120;
+        const cy = 112;
+        const r = 84;
+        const strokeWidth = 14;
+
+        const pctToPoint = (pct, radius) => {
+          const angle = Math.PI - (pct / 100) * Math.PI;
+          return {
+            x: cx + radius * Math.cos(angle),
+            y: cy - radius * Math.sin(angle),
+          };
+        };
+
+        const arcLength = Math.PI * r;
+        const dashOffset = arcLength * (1 - clampedMoisture / 100);
+        const thresholdInner = pctToPoint(clampedThreshold, r - strokeWidth / 2 - 4);
+        const thresholdOuter = pctToPoint(clampedThreshold, r + strokeWidth / 2 + 6);
+        const thresholdLabelPt = pctToPoint(clampedThreshold, r + strokeWidth / 2 + 18);
+        const lowFaultA = pctToPoint(5, r - strokeWidth / 2);
+        const lowFaultB = pctToPoint(5, r + strokeWidth / 2);
+        const highFaultA = pctToPoint(95, r - strokeWidth / 2);
+        const highFaultB = pctToPoint(95, r + strokeWidth / 2);
+        const palette = getStatusPalette(status);
+
+        return (
+          <div className="flex flex-col items-center">
+            <svg
+              viewBox="0 0 240 138"
+              className="w-full max-w-[248px] overflow-visible"
+              role="img"
+              aria-label={`${plotName} soil moisture gauge at ${clampedMoisture} percent, baseline threshold ${clampedThreshold} percent`}
+            >
+              <path
+                d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
+                fill="none"
+                stroke="#e2e8f0"
+                strokeWidth={strokeWidth}
+                strokeLinecap="round"
+              />
+              <line
+                x1={lowFaultA.x}
+                y1={lowFaultA.y}
+                x2={lowFaultB.x}
+                y2={lowFaultB.y}
+                stroke="#d97706"
+                strokeWidth="1.5"
+                strokeOpacity="0.6"
+              />
+              <line
+                x1={highFaultA.x}
+                y1={highFaultA.y}
+                x2={highFaultB.x}
+                y2={highFaultB.y}
+                stroke="#d97706"
+                strokeWidth="1.5"
+                strokeOpacity="0.6"
+              />
+              <path
+                d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
+                fill="none"
+                stroke={palette.accentHex}
+                strokeWidth={strokeWidth}
+                strokeLinecap="round"
+                strokeDasharray={arcLength}
+                strokeDashoffset={dashOffset}
+                style={{
+                  transition:
+                    'stroke-dashoffset 180ms cubic-bezier(0.16, 1, 0.3, 1), stroke 180ms ease',
+                }}
+              />
+              <line
+                x1={thresholdInner.x}
+                y1={thresholdInner.y}
+                x2={thresholdOuter.x}
+                y2={thresholdOuter.y}
+                stroke="#0f172a"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+              />
+              <text
+                x={thresholdLabelPt.x}
+                y={thresholdLabelPt.y}
+                textAnchor={
+                  clampedThreshold < 25 ? 'end' : clampedThreshold > 75 ? 'start' : 'middle'
+                }
+                dominantBaseline="central"
+                fill="#0f172a"
+                fontSize="10.5"
+                fontWeight="600"
+                fontFamily="IBM Plex Mono, monospace"
+              >
+                {clampedThreshold}%
+              </text>
+              <text
+                x={cx}
+                y={cy - 18}
+                textAnchor="middle"
+                fill="#0f172a"
+                fontSize="36"
+                fontWeight="700"
+                fontFamily="Plus Jakarta Sans, sans-serif"
+                style={{ fontVariantNumeric: 'tabular-nums' }}
+              >
+                {clampedMoisture}%
+              </text>
+              <text
+                x={cx}
+                y={cy + 3}
+                textAnchor="middle"
+                fill="#64748b"
+                fontSize="11"
+                fontWeight="500"
+                fontFamily="DM Sans, sans-serif"
+              >
+                Soil moisture
+              </text>
+              <text x={cx - r} y={cy + 20} textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="IBM Plex Mono, monospace">
+                0%
+              </text>
+              <text x={cx + r} y={cy + 20} textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="IBM Plex Mono, monospace">
+                100%
+              </text>
+            </svg>
+            <div className="mt-1 flex items-center gap-4 text-[11px] text-[#64748b]">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-0.5 bg-[#0f172a]" aria-hidden="true" />
+                Baseline threshold ({clampedThreshold}%)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-0.5 bg-amber-600/80" aria-hidden="true" />
+                Fault limits (≤5% / ≥95%)
+              </span>
+            </div>
+          </div>
+        );
+      }
+
+      function MoistureHistoryChart({ history, currentMoisture, threshold, plotName }) {
+        const [hoveredIndex, setHoveredIndex] = useState(null);
+        const series = history.map((point, idx) =>
+          idx === history.length - 1
+            ? { ...point, day: 'Today', moisture: currentMoisture }
+            : point
+        );
+
+        const width = 420;
+        const height = 136;
+        const padLeft = 34;
+        const padRight = 14;
+        const padTop = 14;
+        const padBottom = 26;
+        const plotW = width - padLeft - padRight;
+        const plotH = height - padTop - padBottom;
+
+        const getX = (idx) =>
+          padLeft + (series.length <= 1 ? 0 : (idx / (series.length - 1)) * plotW);
+        const getY = (val) => {
+          const clamped = Math.max(0, Math.min(100, val));
+          return padTop + plotH - (clamped / 100) * plotH;
+        };
+
+        const linePoints = series.map(
+          (pt, i) => `${getX(i).toFixed(1)},${getY(pt.moisture).toFixed(1)}`
+        );
+        const linePath = `M ${linePoints.join(' L ')}`;
+        const areaPath = `${linePath} L ${getX(series.length - 1).toFixed(1)},${(
+          padTop + plotH
+        ).toFixed(1)} L ${getX(0).toFixed(1)},${(padTop + plotH).toFixed(1)} Z`;
+        const thresholdY = getY(threshold);
+        const gridLevels = [0, 25, 50, 75, 100];
+        const activePoint = hoveredIndex !== null ? series[hoveredIndex] : null;
+
+        return (
+          <div className="w-full">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-medium text-[#0f172a]">
+                7-Day Moisture History
+              </span>
+              <span className="text-[11px] text-[#64748b]">
+                {activePoint ? (
+                  <span className="font-mono font-medium text-[#064e3b] tabular-nums">
+                    {activePoint.day}: {activePoint.moisture}% (simulated)
+                  </span>
+                ) : (
+                  'Simulated historical series'
+                )}
+              </span>
+            </div>
+
+            <svg
+              viewBox={`0 0 ${width} ${height}`}
+              className="w-full h-auto block"
+              role="img"
+              aria-label={`${plotName} seven-day simulated soil moisture history chart`}
+              onMouseLeave={() => setHoveredIndex(null)}
+            >
+              {gridLevels.map((level) => {
+                const y = getY(level);
+                return (
+                  <g key={level}>
+                    <line x1={padLeft} y1={y} x2={width - padRight} y2={y} stroke="#e2e8f0" strokeWidth="1" />
+                    <text
+                      x={padLeft - 6}
+                      y={y}
+                      textAnchor="end"
+                      dominantBaseline="central"
+                      fill="#94a3b8"
+                      fontSize="9.5"
+                      fontFamily="IBM Plex Mono, monospace"
+                    >
+                      {level}%
+                    </text>
+                  </g>
+                );
+              })}
+
+              <line
+                x1={padLeft}
+                y1={thresholdY}
+                x2={width - padRight}
+                y2={thresholdY}
+                stroke="#064e3b"
+                strokeWidth="1.25"
+                strokeDasharray="4 3"
+                strokeOpacity="0.7"
+              />
+
+              <path d={areaPath} fill="#10b981" fillOpacity="0.1" />
+              <path
+                d={linePath}
+                fill="none"
+                stroke="#064e3b"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+
+              {series.map((pt, i) => {
+                const x = getX(i);
+                const y = getY(pt.moisture);
+                const isToday = i === series.length - 1;
+                const isHovered = hoveredIndex === i;
+                return (
+                  <g key={pt.day}>
+                    <circle
+                      cx={x}
+                      cy={y}
+                      r={isHovered ? 4.5 : isToday ? 3.8 : 2.8}
+                      fill={isToday ? '#10b981' : '#ffffff'}
+                      stroke="#064e3b"
+                      strokeWidth="1.75"
+                    />
+                    <text
+                      x={x}
+                      y={height - 8}
+                      textAnchor="middle"
+                      fill={isToday || isHovered ? '#0f172a' : '#64748b'}
+                      fontSize="9.5"
+                      fontWeight={isToday ? '600' : '400'}
+                      fontFamily="DM Sans, sans-serif"
+                    >
+                      {pt.day}
+                    </text>
+                    <rect
+                      x={x - plotW / (series.length * 2)}
+                      y={padTop}
+                      width={plotW / series.length}
+                      height={plotH + 22}
+                      fill="transparent"
+                      onMouseEnter={() => setHoveredIndex(i)}
+                      className="cursor-crosshair"
+                    />
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+        );
+      }
+
+      function RecommendationExplanation({ recommendation, approval }) {
+        const palette = getStatusPalette(recommendation.status);
+        return (
+          <div className={`rounded-lg border p-3.5 ${palette.bg} ${palette.border}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className={`inline-block h-2 w-2 rounded-full ${palette.dot}`} aria-hidden="true" />
+                <span className={`font-display text-xs font-bold tracking-wide ${palette.text}`}>
+                  {palette.label}
+                </span>
+              </div>
+              <span className="text-[11px] font-medium text-[#64748b]">
+                {recommendation.ruleLabel}
+              </span>
+            </div>
+
+            <p className="mt-2 text-sm text-[#0f172a] leading-relaxed">
+              {recommendation.explanation}
+            </p>
+
+            {approval.status === 'AUTHORISED' && recommendation.status === 'IRRIGATE' && (
+              <div className="mt-3 border-t border-emerald-200/80 pt-2.5">
+                <p className="text-xs font-semibold text-[#064e3b]">
+                  Farmer Authorised · Signal Ready
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#064e3b]/80">
+                  Demonstration only — no physical irrigation hardware is connected.
+                  {approval.updatedAt ? ` Recorded at ${approval.updatedAt}.` : ''}
+                </p>
+              </div>
+            )}
+
+            {approval.status === 'DISMISSED' && recommendation.status === 'IRRIGATE' && (
+              <div className="mt-3 border-t border-slate-200 pt-2.5">
+                <p className="text-xs font-semibold text-[#0f172a]">
+                  Recommendation Dismissed
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#64748b]">
+                  Farmer opted not to authorise irrigation under current conditions.
+                  {approval.updatedAt ? ` Recorded at ${approval.updatedAt}.` : ''}
+                </p>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      function PlotCard({
+        plot,
+        effectiveMoisture,
+        threshold,
+        lastUpdated,
+        recommendation,
+        faultState,
+        approval,
+        onThresholdChange,
+        onOpenReview,
+        onClearFault,
+      }) {
+        const isSensorAnomaly = recommendation.status === 'REVIEW';
+        const canAuthorise = recommendation.status === 'IRRIGATE';
+        const sensorIntegrityLabel = faultState.active
+          ? 'Fault (Simulated Anomaly)'
+          : isSensorAnomaly
+          ? 'Fault (Out-of-range Reading)'
+          : 'Simulated · Nominal';
+
+        return (
+          <article
+            className="flex flex-col rounded-xl border border-[#e2e8f0] bg-white p-5 sm:p-6"
+            aria-labelledby={`plot-title-${plot.id}`}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2 pb-4 border-b border-[#e2e8f0]">
+              <div>
+                <p className="text-xs font-medium text-[#64748b]">
+                  <span>{plot.code}</span>
+                  <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+                  <span>{plot.areaLabel}</span>
+                </p>
+                <h2 id={`plot-title-${plot.id}`} className="mt-1 font-display text-xl font-bold text-[#0f172a]">
+                  {plot.name}
+                </h2>
+                <p className="mt-0.5 text-sm text-[#64748b]">
+                  <span>{plot.crop}</span>
+                  <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+                  <span>{plot.growthStage}</span>
+                </p>
+              </div>
+
+              <div className="text-left sm:text-right">
+                <p className="text-[11px] text-[#64748b]">Last reading</p>
+                <p className="font-mono text-xs font-medium text-[#0f172a] tabular-nums">
+                  {lastUpdated}
+                </p>
+                <p
+                  className={`mt-1 text-[11px] font-medium ${
+                    faultState.active || isSensorAnomaly ? 'text-amber-700' : 'text-[#064e3b]'
+                  }`}
+                >
+                  {sensorIntegrityLabel}
+                </p>
+              </div>
+            </div>
+
+            {(faultState.active || isSensorAnomaly) && (
+              <div
+                role="alert"
+                className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-amber-900">
+                    Sensor Integrity Warning
+                  </p>
+                  <p className="text-xs text-amber-800 mt-0.5">
+                    {faultState.active
+                      ? `Fault injection active (${effectiveMoisture}% reading). Irrigation approval is locked until reset.`
+                      : `Reading (${effectiveMoisture}%) falls inside sensor fault limits (≤5% or ≥95%). Approval is locked.`}
+                  </p>
+                </div>
+                {faultState.active && (
+                  <button
+                    type="button"
+                    onClick={onClearFault}
+                    className="rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Reset Fault
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="py-5">
+              <MoistureGauge
+                moisture={effectiveMoisture}
+                threshold={threshold}
+                status={recommendation.status}
+                plotName={plot.name}
+              />
+            </div>
+
+            <div className="border-t border-[#e2e8f0] pt-4 pb-4">
+              <div className="flex items-center justify-between gap-3 mb-2">
+                <label htmlFor={`threshold-${plot.id}`} className="text-xs font-medium text-[#0f172a]">
+                  Demonstration Baseline Threshold
+                </label>
+                <span className="font-mono text-xs font-semibold text-[#064e3b] tabular-nums">
+                  {threshold}%
+                </span>
+              </div>
+              <input
+                id={`threshold-${plot.id}`}
+                type="range"
+                min={15}
+                max={60}
+                step={1}
+                value={threshold}
+                onChange={(e) => onThresholdChange(Number(e.target.value))}
+                className="arvum-slider"
+                aria-label={`${plot.name} demonstration baseline threshold percentage`}
+              />
+              <p className="mt-1.5 text-[11px] text-[#64748b]">
+                Configurable baseline only — not a scientifically validated universal crop requirement.
+              </p>
+            </div>
+
+            <div className="mb-4">
+              <RecommendationExplanation recommendation={recommendation} approval={approval} />
+            </div>
+
+            <div className="mb-5">
+              {canAuthorise ? (
+                <button
+                  type="button"
+                  onClick={onOpenReview}
+                  className="w-full rounded-lg bg-[#064e3b] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#053f30] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#10b981]"
+                >
+                  {approval.status === 'AUTHORISED'
+                    ? 'Update Farmer Decision'
+                    : approval.status === 'DISMISSED'
+                    ? 'Review & Authorise Again'
+                    : 'Review & Authorise'}
+                </button>
+              ) : (
+                <div className="flex items-center justify-between rounded-lg bg-[#f1f5f9] px-3.5 py-2.5 text-xs text-[#64748b]">
+                  <span>
+                    {recommendation.status === 'REVIEW'
+                      ? 'Irrigation authorisation disabled during REVIEW status'
+                      : 'No irrigation action requested while status is WAIT'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-auto border-t border-[#e2e8f0] pt-4">
+              <MoistureHistoryChart
+                history={plot.history}
+                currentMoisture={effectiveMoisture}
+                threshold={threshold}
+                plotName={plot.name}
+              />
+            </div>
+          </article>
+        );
+      }
+
+      function WeatherPanel({ weather }) {
+        return (
+          <section
+            aria-labelledby="weather-panel-title"
+            className="rounded-xl border border-[#e2e8f0] bg-white p-5 sm:p-6"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2 pb-4 border-b border-[#e2e8f0]">
+              <div>
+                <h2 id="weather-panel-title" className="font-display text-lg font-bold text-[#0f172a]">
+                  Local Weather Conditions
+                </h2>
+                <p className="mt-1 text-xs font-medium text-[#064e3b]">
+                  {weather.sourceLabel}
+                </p>
+              </div>
+              <div
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#f1f5f9] text-[#064e3b]"
+                aria-hidden="true"
+              >
+                {weather.rainfallForecastMm >= 5 ? (
+                  <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M16 13a4 4 0 0 0-7.7-1.4A3 3 0 0 0 6 17h10a3 3 0 0 0 0-6z" />
+                    <path d="M8 20l1-2M12 20l1-2M16 20l1-2" stroke="#2563eb" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="10" cy="10" r="3.5" />
+                    <path d="M10 3v1.5M10 15.5V17M3 10h1.5M15.5 10H17M5 5l1.1 1.1M13.9 13.9L15 15" />
+                    <path d="M13 18h6a2.5 2.5 0 0 0 .4-4.96 3.5 3.5 0 0 0-6.64 1.16A2 2 0 0 0 13 18z" fill="#f1f5f9" />
+                  </svg>
+                )}
+              </div>
+            </div>
+
+            <dl className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-4">
+              <div className="flex flex-col justify-between">
+                <dt className="text-xs text-[#64748b] whitespace-nowrap">Temperature</dt>
+                <dd className="mt-1 font-mono text-xl font-semibold text-[#0f172a] tabular-nums">
+                  {weather.temperatureC}°C
+                </dd>
+              </div>
+              <div className="flex flex-col justify-between">
+                <dt className="text-xs text-[#64748b] whitespace-nowrap">Relative Humidity</dt>
+                <dd className="mt-1 font-mono text-xl font-semibold text-[#0f172a] tabular-nums">
+                  {weather.humidityPct}%
+                </dd>
+              </div>
+              <div className="flex flex-col justify-between">
+                <dt className="text-xs text-[#64748b] whitespace-nowrap">Rain (24h)</dt>
+                <dd
+                  className={`mt-1 font-mono text-xl font-semibold tabular-nums whitespace-nowrap ${
+                    weather.rainfallForecastMm >= 5 ? 'text-blue-700' : 'text-[#0f172a]'
+                  }`}
+                >
+                  {weather.rainfallForecastMm} mm
+                </dd>
+              </div>
+              <div className="flex flex-col justify-between">
+                <dt className="text-xs text-[#64748b] whitespace-nowrap">Wind Speed</dt>
+                <dd className="mt-1 font-mono text-xl font-semibold text-[#0f172a] tabular-nums whitespace-nowrap">
+                  {weather.windSpeedKmh} km/h
+                </dd>
+              </div>
+            </dl>
+
+            <div className="mt-4 pt-3.5 border-t border-[#e2e8f0] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[#0f172a]">
+                Conditions: <strong className="font-semibold">{weather.conditions}</strong>
+              </span>
+              <span className="text-[#64748b]">
+                No live weather API connected · Synced with Demo Controls
+              </span>
+            </div>
+          </section>
+        );
+      }
+
+      function DemoControls({
+        expanded,
+        onToggleExpanded,
+        plotAMoisture,
+        plotBMoisture,
+        rainfallForecast,
+        plotAFault,
+        plotBFault,
+        onPlotAMoistureChange,
+        onPlotBMoistureChange,
+        onRainfallChange,
+        onSimulateFault,
+        onClearFault,
+        onResetAll,
+      }) {
+        const [faultTargetPlot, setFaultTargetPlot] = useState('plot-a');
+        const [faultAnomalyType, setFaultAnomalyType] = useState('LOW_ANOMALY');
+        const activeTargetFault = faultTargetPlot === 'plot-a' ? plotAFault : plotBFault;
+        const anyFaultActive = plotAFault.active || plotBFault.active;
+
+        return (
+          <section
+            aria-labelledby="demo-controls-heading"
+            className="rounded-xl border border-[#e2e8f0] bg-white"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 sm:px-6">
+              <div>
+                <h2 id="demo-controls-heading" className="font-display text-base font-bold text-[#0f172a]">
+                  Interactive Demo Controls
+                </h2>
+                <p className="mt-0.5 text-xs text-[#64748b]">
+                  Adjust simulated soil moisture, rainfall forecast, or inject sensor faults to inspect rule evaluation.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onResetAll}
+                  className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-3 py-1.5 text-xs font-semibold text-[#0f172a] hover:bg-[#f1f5f9] transition-colors whitespace-nowrap"
+                >
+                  Reset Demonstration
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleExpanded}
+                  aria-expanded={expanded}
+                  aria-controls="demo-controls-body"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#064e3b] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#053f30] transition-colors whitespace-nowrap"
+                >
+                  <span>{expanded ? 'Hide Controls' : 'Expand Controls'}</span>
+                  <svg
+                    viewBox="0 0 20 20"
+                    className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                      expanded ? 'rotate-180' : ''
+                    }`}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 7.5L10 12.5L15 7.5" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            {expanded && (
+              <div
+                id="demo-controls-body"
+                className="border-t border-[#e2e8f0] px-5 py-5 sm:px-6 bg-[#f8fafc]/60 rounded-b-xl"
+              >
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                  <div className="space-y-5">
+                    <div>
+                      <h3 className="text-xs font-semibold text-[#0f172a]">
+                        Simulated Soil Moisture Sliders
+                      </h3>
+                      <p className="text-[11px] text-[#64748b] mt-0.5">
+                        Adjusts normal sensor readings independently of fault injection.
+                      </p>
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label htmlFor="slider-plot-a" className="text-xs font-medium text-[#0f172a]">
+                          Plot A · North Plot
+                        </label>
+                        <span className="font-mono text-xs font-semibold text-[#064e3b] tabular-nums">
+                          {plotAMoisture}%{plotAFault.active ? ' (overridden)' : ''}
+                        </span>
+                      </div>
+                      <input
+                        id="slider-plot-a"
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={plotAMoisture}
+                        disabled={plotAFault.active}
+                        onChange={(e) => onPlotAMoistureChange(Number(e.target.value))}
+                        className="arvum-slider"
+                      />
+                      <div className="mt-1 flex justify-between text-[10px] font-mono text-[#64748b]">
+                        <span>0%</span><span>50%</span><span>100%</span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label htmlFor="slider-plot-b" className="text-xs font-medium text-[#0f172a]">
+                          Plot B · South Plot
+                        </label>
+                        <span className="font-mono text-xs font-semibold text-[#064e3b] tabular-nums">
+                          {plotBMoisture}%{plotBFault.active ? ' (overridden)' : ''}
+                        </span>
+                      </div>
+                      <input
+                        id="slider-plot-b"
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={plotBMoisture}
+                        disabled={plotBFault.active}
+                        onChange={(e) => onPlotBMoistureChange(Number(e.target.value))}
+                        className="arvum-slider"
+                      />
+                      <div className="mt-1 flex justify-between text-[10px] font-mono text-[#64748b]">
+                        <span>0%</span><span>50%</span><span>100%</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="lg:border-l lg:border-[#e2e8f0] lg:pl-6 space-y-4">
+                    <div>
+                      <h3 className="text-xs font-semibold text-[#0f172a]">
+                        Rainfall Forecast (Next 24 Hours)
+                      </h3>
+                      <p className="text-[11px] text-[#64748b] mt-0.5">
+                        Synchronises with the Weather Panel and Rule 2 (≥ 5 mm triggers WAIT on both plots).
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2" role="group" aria-label="Rainfall forecast selector">
+                      {RAINFALL_OPTIONS.map((option) => {
+                        const selected = rainfallForecast === option;
+                        return (
+                          <button
+                            key={option}
+                            type="button"
+                            onClick={() => onRainfallChange(option)}
+                            aria-pressed={selected}
+                            className={`rounded-lg border px-3 py-2.5 text-center font-mono text-xs font-semibold tabular-nums transition-colors ${
+                              selected
+                                ? 'border-[#064e3b] bg-[#064e3b] text-white'
+                                : 'border-[#e2e8f0] bg-white text-[#0f172a] hover:bg-[#f1f5f9]'
+                            }`}
+                          >
+                            {option} mm
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-[#64748b] leading-relaxed">
+                      At <strong className="font-semibold text-[#0f172a]">0 mm</strong> and <strong className="font-semibold text-[#0f172a]">2 mm</strong>, recommendations depend on soil moisture against each plot’s baseline threshold. At <strong className="font-semibold text-[#0f172a]">10 mm</strong>, Rule 2 advises WAIT unless a sensor fault is active.
+                    </p>
+                  </div>
+
+                  <div className="lg:border-l lg:border-[#e2e8f0] lg:pl-6 space-y-4">
+                    <div>
+                      <h3 className="text-xs font-semibold text-[#0f172a]">
+                        Sensor Fault Simulation
+                      </h3>
+                      <p className="text-[11px] text-[#64748b] mt-0.5">
+                        Kept separate from slider inputs. Forces affected plot into REVIEW status.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label htmlFor="fault-plot-select" className="block text-[11px] font-medium text-[#64748b] mb-1">
+                          Target plot
+                        </label>
+                        <select
+                          id="fault-plot-select"
+                          value={faultTargetPlot}
+                          onChange={(e) => setFaultTargetPlot(e.target.value)}
+                          className="w-full rounded-lg border border-[#e2e8f0] bg-white px-2.5 py-2 text-xs font-medium text-[#0f172a]"
+                        >
+                          <option value="plot-a">Plot A · North Plot</option>
+                          <option value="plot-b">Plot B · South Plot</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="fault-type-select" className="block text-[11px] font-medium text-[#64748b] mb-1">
+                          Anomaly reading
+                        </label>
+                        <select
+                          id="fault-type-select"
+                          value={faultAnomalyType}
+                          onChange={(e) => setFaultAnomalyType(e.target.value)}
+                          className="w-full rounded-lg border border-[#e2e8f0] bg-white px-2.5 py-2 text-xs font-medium text-[#0f172a]"
+                        >
+                          <option value="LOW_ANOMALY">{FAULT_PRESETS.LOW_ANOMALY.label}</option>
+                          <option value="HIGH_ANOMALY">{FAULT_PRESETS.HIGH_ANOMALY.label}</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onSimulateFault(faultTargetPlot, faultAnomalyType)}
+                        className="flex-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition-colors whitespace-nowrap"
+                      >
+                        Simulate Sensor Fault
+                      </button>
+                      {activeTargetFault.active && (
+                        <button
+                          type="button"
+                          onClick={() => onClearFault(faultTargetPlot)}
+                          className="rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-xs font-semibold text-[#0f172a] hover:bg-[#f1f5f9] transition-colors whitespace-nowrap"
+                        >
+                          Reset Fault
+                        </button>
+                      )}
+                    </div>
+
+                    {anyFaultActive && (
+                      <p className="text-[11px] font-medium text-amber-800">
+                        Active fault:{' '}
+                        {[
+                          plotAFault.active ? `Plot A (${plotAFault.simulatedValue}%)` : null,
+                          plotBFault.active ? `Plot B (${plotBFault.simulatedValue}%)` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(', ')}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        );
+      }
+
+      function FarmerApprovalModal({
+        open,
+        plot,
+        effectiveMoisture,
+        threshold,
+        rainfallForecast,
+        recommendation,
+        onConfirm,
+        onDismiss,
+        onClose,
+      }) {
+        const dialogRef = useRef(null);
+
+        useEffect(() => {
+          if (!open) return;
+          const handleKey = (e) => {
+            if (e.key === 'Escape') onClose();
+          };
+          window.addEventListener('keydown', handleKey);
+          dialogRef.current?.focus();
+          return () => window.removeEventListener('keydown', handleKey);
+        }, [open, onClose]);
+
+        if (!open || !plot || !recommendation) return null;
+        const isReviewBlocked = recommendation.status === 'REVIEW';
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#0f172a]/50 p-4 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="approval-modal-title"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) onClose();
+            }}
+          >
+            <div
+              ref={dialogRef}
+              tabIndex={-1}
+              className="w-full max-w-lg rounded-xl border border-[#e2e8f0] bg-white p-6 shadow-xl outline-none"
+            >
+              <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#e2e8f0]">
+                <div>
+                  <p className="text-xs font-medium text-[#064e3b]">
+                    Farmer Decision Review · {plot.code}
+                  </p>
+                  <h2 id="approval-modal-title" className="mt-1 font-display text-xl font-bold text-[#0f172a]">
+                    {plot.name} — Irrigation Authorisation
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close review modal"
+                  className="rounded-lg p-1.5 text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#0f172a] transition-colors"
+                >
+                  <svg viewBox="0 0 20 20" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                    <path d="M5 5l10 10M15 5L5 15" />
+                  </svg>
+                </button>
+              </div>
+
+              <dl className="mt-4 grid grid-cols-3 gap-3 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] p-3.5">
+                <div>
+                  <dt className="text-[11px] text-[#64748b]">Current Moisture</dt>
+                  <dd className="mt-0.5 font-mono text-base font-bold text-[#0f172a] tabular-nums">
+                    {effectiveMoisture}%
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-[#64748b]">Threshold</dt>
+                  <dd className="mt-0.5 font-mono text-base font-bold text-[#0f172a] tabular-nums">
+                    {threshold}%
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-[#64748b]">24h Rain Forecast</dt>
+                  <dd className="mt-0.5 font-mono text-base font-bold text-[#0f172a] tabular-nums">
+                    {rainfallForecast} mm
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="mt-4">
+                <p className="text-xs font-semibold text-[#0f172a]">
+                  Recommendation Explanation ({recommendation.status})
+                </p>
+                <p className="mt-1 text-sm text-[#64748b] leading-relaxed">
+                  {recommendation.explanation}
+                </p>
+              </div>
+
+              <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5">
+                <p className="text-xs font-semibold text-[#064e3b]">
+                  Farmer Retains Final Authority
+                </p>
+                <p className="mt-1 text-xs text-[#064e3b]/90 leading-relaxed">
+                  ARVUM is strictly a decision-support tool and never autonomously initiates irrigation. Confirming here only records your decision in this prototype — no physical pump or irrigation valve is connected.
+                </p>
+              </div>
+
+              <div className="mt-6 flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={onDismiss}
+                  className="rounded-lg border border-[#e2e8f0] bg-white px-4 py-2.5 text-sm font-semibold text-[#0f172a] hover:bg-[#f1f5f9] transition-colors"
+                >
+                  Dismiss
+                </button>
+                <button
+                  type="button"
+                  onClick={onConfirm}
+                  disabled={isReviewBlocked}
+                  className="rounded-lg bg-[#064e3b] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#053f30] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                  Confirm Irrigation
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      function DecisionRulesCard() {
+        const rules = [
+          { order: 'Rule 1', title: 'Sensor integrity check', condition: 'moisture ≤ 5% or ≥ 95%', outcome: 'REVIEW', tone: 'text-amber-800 bg-amber-50 border-amber-200' },
+          { order: 'Rule 2', title: 'Rainfall forecast override', condition: 'rainfallForecast ≥ 5 mm', outcome: 'WAIT', tone: 'text-blue-900 bg-blue-50 border-blue-200' },
+          { order: 'Rule 3', title: 'Below baseline threshold', condition: 'moisture ≤ cropThreshold', outcome: 'IRRIGATE', tone: 'text-[#064e3b] bg-emerald-50 border-emerald-200' },
+          { order: 'Rule 4', title: 'Adequate soil moisture', condition: 'otherwise', outcome: 'WAIT', tone: 'text-blue-900 bg-blue-50 border-blue-200' },
+        ];
+        return (
+          <section aria-labelledby="decision-rules-heading" className="rounded-xl border border-[#e2e8f0] bg-white p-5 sm:p-6">
+            <div className="pb-3 border-b border-[#e2e8f0]">
+              <h2 id="decision-rules-heading" className="font-display text-base font-bold text-[#0f172a]">
+                Deterministic Rule Priority
+              </h2>
+              <p className="mt-0.5 text-xs text-[#64748b]">
+                evaluatePlotRecommendation(moisture, cropThreshold, rainfallForecast) runs strictly in order — no black-box AI model.
+              </p>
+            </div>
+            <ol className="mt-3 divide-y divide-[#e2e8f0]">
+              {rules.map((rule) => (
+                <li key={rule.order} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#0f172a]">{rule.order} · {rule.title}</p>
+                    <p className="font-mono text-[11px] text-[#64748b] mt-0.5">{rule.condition}</p>
+                  </div>
+                  <span className={`rounded-md border px-2 py-0.5 font-display text-[11px] font-bold tracking-wide whitespace-nowrap shrink-0 ${rule.tone}`}>
+                    {rule.outcome}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </section>
+        );
+      }
+
+      function SystemIntegrityPanel({ items }) {
+        return (
+          <section
+            aria-labelledby="system-integrity-heading"
+            className="rounded-xl border border-[#e2e8f0] bg-white p-5 sm:p-6 h-full flex flex-col"
+          >
+            <div className="pb-4 border-b border-[#e2e8f0]">
+              <h2 id="system-integrity-heading" className="font-display text-lg font-bold text-[#0f172a]">
+                System Data Integrity
+              </h2>
+              <p className="mt-1 text-xs text-[#64748b]">
+                Transparent origin and connectivity status for every component in this prototype.
+              </p>
+            </div>
+            <div className="overflow-x-auto flex-1 flex flex-col justify-center">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#e2e8f0]">
+                    <th scope="col" className="py-2.5 pr-4 text-xs font-semibold text-[#64748b]">
+                      System Component
+                    </th>
+                    <th scope="col" className="py-2.5 px-3 text-xs font-semibold text-[#64748b]">
+                      Status
+                    </th>
+                    <th scope="col" className="py-2.5 pl-3 text-xs font-semibold text-[#64748b] hidden sm:table-cell">
+                      Notes
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#e2e8f0]">
+                  {items.map((item) => {
+                    const style = getIntegrityStatusClasses(item.status);
+                    return (
+                      <tr key={item.id} className="hover:bg-[#f8fafc] transition-colors">
+                        <td className="py-2.5 pr-4 text-sm font-medium text-[#0f172a]">
+                          {item.component}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <span className={`inline-flex items-center gap-2 text-xs font-semibold ${style.text}`}>
+                            <span className={`inline-block h-2 w-2 rounded-full ${style.dot}`} aria-hidden="true" />
+                            <span>{item.status}</span>
+                          </span>
+                        </td>
+                        <td className="py-2.5 pl-3 text-xs text-[#64748b] hidden sm:table-cell">
+                          {item.detail}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        );
+      }
+
+      /* =========================================================================
+       * 4. APPLICATION STATE & ROOT MOUNT
+       * ========================================================================= */
+      const INITIAL_FAULT = { active: false, type: 'NONE', simulatedValue: null };
+      const INITIAL_APPROVAL = { status: 'NONE', updatedAt: null };
+      const [PLOT_A, PLOT_B] = INITIAL_PLOTS;
+
+      function App() {
+        const [currentTime, setCurrentTime] = useState(() => new Date());
+        const [controlsExpanded, setControlsExpanded] = useState(false);
+
+        const [plotAMoisture, setPlotAMoisture] = useState(PLOT_A.defaultMoisture);
+        const [plotBMoisture, setPlotBMoisture] = useState(PLOT_B.defaultMoisture);
+        const [plotAThreshold, setPlotAThreshold] = useState(PLOT_A.defaultThreshold);
+        const [plotBThreshold, setPlotBThreshold] = useState(PLOT_B.defaultThreshold);
+        const [rainfallForecast, setRainfallForecast] = useState(0);
+
+        const [plotAFault, setPlotAFault] = useState(INITIAL_FAULT);
+        const [plotBFault, setPlotBFault] = useState(INITIAL_FAULT);
+
+        const [plotATimestamp, setPlotATimestamp] = useState(() => formatReadingTimestamp(new Date()));
+        const [plotBTimestamp, setPlotBTimestamp] = useState(() => formatReadingTimestamp(new Date()));
+
+        const [plotAApproval, setPlotAApproval] = useState(INITIAL_APPROVAL);
+        const [plotBApproval, setPlotBApproval] = useState(INITIAL_APPROVAL);
+        const [reviewPlotId, setReviewPlotId] = useState(null);
+
+        useEffect(() => {
+          const timer = window.setInterval(() => setCurrentTime(new Date()), 1000);
+          return () => window.clearInterval(timer);
+        }, []);
+
+        const effectiveA = getEffectiveMoisture(plotAMoisture, plotAFault);
+        const effectiveB = getEffectiveMoisture(plotBMoisture, plotBFault);
+
+        const recommendationA = useMemo(
+          () => evaluatePlotRecommendation(effectiveA, plotAThreshold, rainfallForecast),
+          [effectiveA, plotAThreshold, rainfallForecast]
+        );
+        const recommendationB = useMemo(
+          () => evaluatePlotRecommendation(effectiveB, plotBThreshold, rainfallForecast),
+          [effectiveB, plotBThreshold, rainfallForecast]
+        );
+        const weather = useMemo(() => getSimulatedWeather(rainfallForecast), [rainfallForecast]);
+        const overview = useMemo(
+          () =>
+            calculateOverviewMetrics(
+              [effectiveA, effectiveB],
+              [recommendationA.status, recommendationB.status]
+            ),
+          [effectiveA, effectiveB, recommendationA.status, recommendationB.status]
+        );
+
+        const irrigateCount =
+          (recommendationA.status === 'IRRIGATE' ? 1 : 0) +
+          (recommendationB.status === 'IRRIGATE' ? 1 : 0);
+        const reviewCount =
+          (recommendationA.status === 'REVIEW' ? 1 : 0) +
+          (recommendationB.status === 'REVIEW' ? 1 : 0);
+
+        const integrityItems = useMemo(
+          () =>
+            buildSystemIntegrityItems(
+              plotAFault.active || recommendationA.status === 'REVIEW',
+              plotBFault.active || recommendationB.status === 'REVIEW'
+            ),
+          [plotAFault.active, plotBFault.active, recommendationA.status, recommendationB.status]
+        );
+
+        const handlePlotAMoistureChange = (val) => {
+          setPlotAMoisture(val);
+          setPlotATimestamp(formatReadingTimestamp(new Date()));
+          setPlotAApproval(INITIAL_APPROVAL);
+          if (reviewPlotId === 'plot-a') setReviewPlotId(null);
+        };
+
+        const handlePlotBMoistureChange = (val) => {
+          setPlotBMoisture(val);
+          setPlotBTimestamp(formatReadingTimestamp(new Date()));
+          setPlotBApproval(INITIAL_APPROVAL);
+          if (reviewPlotId === 'plot-b') setReviewPlotId(null);
+        };
+
+        const handlePlotAThresholdChange = (val) => {
+          setPlotAThreshold(val);
+          setPlotAApproval(INITIAL_APPROVAL);
+          if (reviewPlotId === 'plot-a') setReviewPlotId(null);
+        };
+
+        const handlePlotBThresholdChange = (val) => {
+          setPlotBThreshold(val);
+          setPlotBApproval(INITIAL_APPROVAL);
+          if (reviewPlotId === 'plot-b') setReviewPlotId(null);
+        };
+
+        const handleRainfallChange = (val) => {
+          setRainfallForecast(val);
+          setPlotAApproval(INITIAL_APPROVAL);
+          setPlotBApproval(INITIAL_APPROVAL);
+          setReviewPlotId(null);
+        };
+
+        const handleSimulateFault = (plotId, type) => {
+          const faultObj = { active: true, type, simulatedValue: FAULT_PRESETS[type].value };
+          const ts = formatReadingTimestamp(new Date());
+          if (plotId === 'plot-a') {
+            setPlotAFault(faultObj);
+            setPlotATimestamp(ts);
+            setPlotAApproval(INITIAL_APPROVAL);
+          } else {
+            setPlotBFault(faultObj);
+            setPlotBTimestamp(ts);
+            setPlotBApproval(INITIAL_APPROVAL);
+          }
+          if (reviewPlotId === plotId) setReviewPlotId(null);
+        };
+
+        const handleClearFault = (plotId) => {
+          const ts = formatReadingTimestamp(new Date());
+          if (plotId === 'plot-a') {
+            setPlotAFault(INITIAL_FAULT);
+            setPlotATimestamp(ts);
+            setPlotAApproval(INITIAL_APPROVAL);
+          } else {
+            setPlotBFault(INITIAL_FAULT);
+            setPlotBTimestamp(ts);
+            setPlotBApproval(INITIAL_APPROVAL);
+          }
+        };
+
+        const handleResetAll = () => {
+          const ts = formatReadingTimestamp(new Date());
+          setPlotAMoisture(PLOT_A.defaultMoisture);
+          setPlotBMoisture(PLOT_B.defaultMoisture);
+          setPlotAThreshold(PLOT_A.defaultThreshold);
+          setPlotBThreshold(PLOT_B.defaultThreshold);
+          setRainfallForecast(0);
+          setPlotAFault(INITIAL_FAULT);
+          setPlotBFault(INITIAL_FAULT);
+          setPlotAApproval(INITIAL_APPROVAL);
+          setPlotBApproval(INITIAL_APPROVAL);
+          setPlotATimestamp(ts);
+          setPlotBTimestamp(ts);
+          setReviewPlotId(null);
+        };
+
+        const handleConfirmApproval = () => {
+          const ts = formatReadingTimestamp(new Date());
+          if (reviewPlotId === 'plot-a' && recommendationA.status === 'IRRIGATE') {
+            setPlotAApproval({ status: 'AUTHORISED', updatedAt: ts });
+          } else if (reviewPlotId === 'plot-b' && recommendationB.status === 'IRRIGATE') {
+            setPlotBApproval({ status: 'AUTHORISED', updatedAt: ts });
+          }
+          setReviewPlotId(null);
+        };
+
+        const handleDismissApproval = () => {
+          const ts = formatReadingTimestamp(new Date());
+          if (reviewPlotId === 'plot-a') {
+            setPlotAApproval({ status: 'DISMISSED', updatedAt: ts });
+          } else if (reviewPlotId === 'plot-b') {
+            setPlotBApproval({ status: 'DISMISSED', updatedAt: ts });
+          }
+          setReviewPlotId(null);
+        };
+
+        const activeModalPlot =
+          reviewPlotId === 'plot-a' ? PLOT_A : reviewPlotId === 'plot-b' ? PLOT_B : null;
+        const activeModalMoisture = reviewPlotId === 'plot-a' ? effectiveA : effectiveB;
+        const activeModalThreshold =
+          reviewPlotId === 'plot-a' ? plotAThreshold : plotBThreshold;
+        const activeModalRecommendation =
+          reviewPlotId === 'plot-a'
+            ? recommendationA
+            : reviewPlotId === 'plot-b'
+            ? recommendationB
+            : null;
+
+        return (
+          <div className="min-h-screen bg-[#f8fafc] text-[#0f172a] flex flex-col">
+            <Header currentTime={currentTime} />
+
+            <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+              <OverviewMetrics
+                monitoredPlots={overview.monitoredPlots}
+                averageMoisture={overview.averageMoisture}
+                weather={weather}
+                attentionCount={overview.attentionCount}
+                irrigateCount={irrigateCount}
+                reviewCount={reviewCount}
+              />
+
+              <DemoControls
+                expanded={controlsExpanded}
+                onToggleExpanded={() => setControlsExpanded((prev) => !prev)}
+                plotAMoisture={plotAMoisture}
+                plotBMoisture={plotBMoisture}
+                rainfallForecast={rainfallForecast}
+                plotAFault={plotAFault}
+                plotBFault={plotBFault}
+                onPlotAMoistureChange={handlePlotAMoistureChange}
+                onPlotBMoistureChange={handlePlotBMoistureChange}
+                onRainfallChange={handleRainfallChange}
+                onSimulateFault={handleSimulateFault}
+                onClearFault={handleClearFault}
+                onResetAll={handleResetAll}
+              />
+
+              <section aria-label="Plot monitoring" className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+                <PlotCard
+                  plot={PLOT_A}
+                  effectiveMoisture={effectiveA}
+                  threshold={plotAThreshold}
+                  lastUpdated={plotATimestamp}
+                  recommendation={recommendationA}
+                  faultState={plotAFault}
+                  approval={plotAApproval}
+                  onThresholdChange={handlePlotAThresholdChange}
+                  onOpenReview={() => setReviewPlotId('plot-a')}
+                  onClearFault={() => handleClearFault('plot-a')}
+                />
+                <PlotCard
+                  plot={PLOT_B}
+                  effectiveMoisture={effectiveB}
+                  threshold={plotBThreshold}
+                  lastUpdated={plotBTimestamp}
+                  recommendation={recommendationB}
+                  faultState={plotBFault}
+                  approval={plotBApproval}
+                  onThresholdChange={handlePlotBThresholdChange}
+                  onOpenReview={() => setReviewPlotId('plot-b')}
+                  onClearFault={() => handleClearFault('plot-b')}
+                />
+              </section>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+                <div className="flex flex-col gap-5">
+                  <WeatherPanel weather={weather} />
+                  <DecisionRulesCard />
+                </div>
+                <SystemIntegrityPanel items={integrityItems} />
+              </div>
+            </main>
+
+            <footer className="mt-6 border-t border-[#e2e8f0] bg-white">
+              <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-[#64748b]">
+                <p>
+                  ARVUM Prototype Demonstration · Farmer-controlled decision support only. No physical sensors, weather APIs, or irrigation pumps are connected. Requires internet access to load CDN libraries.
+                </p>
+                <p className="whitespace-nowrap">Nashik, Maharashtra, India</p>
+              </div>
+            </footer>
+
+            <FarmerApprovalModal
+              open={reviewPlotId !== null}
+              plot={activeModalPlot}
+              effectiveMoisture={activeModalMoisture}
+              threshold={activeModalThreshold}
+              rainfallForecast={rainfallForecast}
+              recommendation={activeModalRecommendation}
+              onConfirm={handleConfirmApproval}
+              onDismiss={handleDismissApproval}
+              onClose={() => setReviewPlotId(null)}
+            />
+          </div>
+        );
+      }
+
+      const root = ReactDOM.createRoot(document.getElementById('root'));
+      root.render(<App />);
+    </script>
+  </body>
+</html>
