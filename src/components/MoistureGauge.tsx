@@ -1,6 +1,6 @@
 import React from 'react';
 import { RecommendationStatus } from '../types/arvum';
-import { getStatusPalette } from '../utils/recommendation';
+import { getStatusStyles } from '../utils/recommendation';
 
 interface MoistureGaugeProps {
   moisture: number;
@@ -43,7 +43,7 @@ export const MoistureGauge: React.FC<MoistureGaugeProps> = ({
   const thresholdOuter = pctToPoint(clampedThreshold, r + strokeWidth / 2 + 6);
   const thresholdLabelPt = pctToPoint(clampedThreshold, r + strokeWidth / 2 + 18);
 
-  const palette = getStatusPalette(status);
+  const palette = getStatusStyles(status);
 
   // Subtle fault boundary ticks at 5% and 95%
   const lowFaultA = pctToPoint(5, r - strokeWidth / 2);

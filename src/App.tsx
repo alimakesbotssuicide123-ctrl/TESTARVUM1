@@ -1,337 +1,456 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Header } from './components/Header';
-import { OverviewMetrics } from './components/OverviewMetrics';
-import { DemoControls } from './components/DemoControls';
-import { PlotCard } from './components/PlotCard';
-import { WeatherPanel } from './components/WeatherPanel';
-import { DecisionRulesCard } from './components/DecisionRulesCard';
-import { SystemIntegrityPanel } from './components/SystemIntegrityPanel';
+import { AdvisoryHistoryTab } from './components/AdvisoryHistoryTab';
 import { FarmerApprovalModal } from './components/FarmerApprovalModal';
+import { FarmOnboarding } from './components/FarmOnboarding';
+import { FarmSettings } from './components/FarmSettings';
+import { FieldDetailModal } from './components/FieldDetailModal';
+import { FieldManager } from './components/FieldManager';
+import { OverviewTab } from './components/OverviewTab';
+import { SimulationPanel } from './components/SimulationPanel';
+import { TopNav } from './components/TopNav';
 import {
-  FAULT_PRESETS,
-  getSimulatedWeather,
-  INITIAL_PLOTS,
+  createInitialDemoFields,
+  createInitialSeedLog,
+  STORAGE_KEY,
+  WEATHER_PRESETS,
 } from './data/simulationData';
 import {
-  FaultType,
-  PlotApprovalRecord,
-  PlotFaultState,
-  RainfallOption,
+  ArvumStoreState,
+  FarmProfile,
+  FieldRecord,
+  NavTab,
+  RecommendationResult,
+  SystemMode,
+  WeatherPreset,
 } from './types/arvum';
 import {
-  buildSystemIntegrityItems,
-  calculateOverviewMetrics,
-  evaluatePlotRecommendation,
-  formatReadingTimestamp,
-  getEffectiveMoisture,
+  buildSnapshotKey,
+  calculateFarmSummary,
+  createAuditEntry,
+  evaluateFieldRecommendation,
+  formatReadingTime,
+  getDataSourceTag,
+  getEffectiveSensorStatus,
 } from './utils/recommendation';
 
-const INITIAL_FAULT: PlotFaultState = {
-  active: false,
-  type: 'NONE',
-  simulatedValue: null,
-};
+function loadInitialState(): ArvumStoreState {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ArvumStoreState>;
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.fields)) {
+        return {
+          farm: parsed.farm ?? null,
+          fields: parsed.fields,
+          systemMode:
+            parsed.systemMode === 'manual' || parsed.systemMode === 'live'
+              ? parsed.systemMode
+              : 'simulation',
+          weatherPreset:
+            parsed.weatherPreset === 'drizzle' || parsed.weatherPreset === 'heavy_rain'
+              ? parsed.weatherPreset
+              : 'dry',
+          historyLog: Array.isArray(parsed.historyLog) ? parsed.historyLog : [],
+        };
+      }
+    }
+  } catch {
+    // Fallback cleanly if localStorage is corrupted or unavailable
+  }
 
-const INITIAL_APPROVAL: PlotApprovalRecord = {
-  status: 'NONE',
-  updatedAt: null,
-};
-
-const [PLOT_A, PLOT_B] = INITIAL_PLOTS;
+  return {
+    farm: null,
+    fields: [],
+    systemMode: 'simulation',
+    weatherPreset: 'dry',
+    historyLog: [],
+  };
+}
 
 export default function App() {
+  const [store, setStore] = useState<ArvumStoreState>(loadInitialState);
+  const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
-  const [controlsExpanded, setControlsExpanded] = useState<boolean>(false);
+  const [detailFieldId, setDetailFieldId] = useState<string | null>(null);
+  const [approvalFieldId, setApprovalFieldId] = useState<string | null>(null);
 
-  // Telemetry inputs (simulated — prepared for future ESP32 source replacement)
-  const [plotAMoisture, setPlotAMoisture] = useState<number>(PLOT_A.defaultMoisture);
-  const [plotBMoisture, setPlotBMoisture] = useState<number>(PLOT_B.defaultMoisture);
-  const [plotAThreshold, setPlotAThreshold] = useState<number>(PLOT_A.defaultThreshold);
-  const [plotBThreshold, setPlotBThreshold] = useState<number>(PLOT_B.defaultThreshold);
-  const [rainfallForecast, setRainfallForecast] = useState<RainfallOption>(0);
-
-  // Separate sensor fault injection state
-  const [plotAFault, setPlotAFault] = useState<PlotFaultState>(INITIAL_FAULT);
-  const [plotBFault, setPlotBFault] = useState<PlotFaultState>(INITIAL_FAULT);
-
-  // Reading timestamps per plot
-  const [plotATimestamp, setPlotATimestamp] = useState<string>(() =>
-    formatReadingTimestamp(new Date())
-  );
-  const [plotBTimestamp, setPlotBTimestamp] = useState<string>(() =>
-    formatReadingTimestamp(new Date())
-  );
-
-  // Farmer approval state — kept strictly separate from recommendation state
-  const [plotAApproval, setPlotAApproval] = useState<PlotApprovalRecord>(INITIAL_APPROVAL);
-  const [plotBApproval, setPlotBApproval] = useState<PlotApprovalRecord>(INITIAL_APPROVAL);
-
-  // Modal review target
-  const [reviewPlotId, setReviewPlotId] = useState<'plot-a' | 'plot-b' | null>(null);
-
-  // Dynamic clock tick
+  // Persist entire state to window.localStorage
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setCurrentTime(new Date());
-    }, 1000);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    } catch {
+      // Ignore storage quota errors gracefully
+    }
+  }, [store]);
+
+  // Dynamic live clock
+  useEffect(() => {
+    const timer = window.setInterval(() => setCurrentTime(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
-  // Effective moisture readings (fault overrides slider cleanly without mutating slider)
-  const effectiveA = getEffectiveMoisture(plotAMoisture, plotAFault);
-  const effectiveB = getEffectiveMoisture(plotBMoisture, plotBFault);
+  const weather = WEATHER_PRESETS[store.weatherPreset];
 
-  // Deterministic rule-based recommendation engine
-  const recommendationA = useMemo(
-    () => evaluatePlotRecommendation(effectiveA, plotAThreshold, rainfallForecast),
-    [effectiveA, plotAThreshold, rainfallForecast]
-  );
+  // Deterministic 3-state evaluations for every registered field
+  const evaluations = useMemo<Record<string, RecommendationResult>>(() => {
+    const map: Record<string, RecommendationResult> = {};
+    for (const field of store.fields) {
+      const effectiveSensorStatus = getEffectiveSensorStatus(field, store.systemMode);
+      map[field.id] = evaluateFieldRecommendation({
+        moisture: field.moisture,
+        threshold: field.baselineThreshold,
+        rainfallMm: weather.rainfallMm,
+        sensorStatus: effectiveSensorStatus,
+      });
+    }
+    return map;
+  }, [store.fields, store.systemMode, weather.rainfallMm]);
 
-  const recommendationB = useMemo(
-    () => evaluatePlotRecommendation(effectiveB, plotBThreshold, rainfallForecast),
-    [effectiveB, plotBThreshold, rainfallForecast]
-  );
-
-  const weather = useMemo(
-    () => getSimulatedWeather(rainfallForecast),
-    [rainfallForecast]
-  );
-
-  const overview = useMemo(
+  const summary = useMemo(
     () =>
-      calculateOverviewMetrics(
-        [effectiveA, effectiveB],
-        [recommendationA.status, recommendationB.status]
+      calculateFarmSummary(
+        store.fields,
+        store.fields.map((f) => evaluations[f.id])
       ),
-    [effectiveA, effectiveB, recommendationA.status, recommendationB.status]
+    [store.fields, evaluations]
   );
 
-  const irrigateCount =
-    (recommendationA.status === 'IRRIGATE' ? 1 : 0) +
-    (recommendationB.status === 'IRRIGATE' ? 1 : 0);
-  const reviewCount =
-    (recommendationA.status === 'REVIEW' ? 1 : 0) +
-    (recommendationB.status === 'REVIEW' ? 1 : 0);
+  // Onboarding completion
+  const handleCompleteOnboarding = (farm: FarmProfile, loadSampleFields: boolean) => {
+    setStore({
+      farm,
+      fields: loadSampleFields ? createInitialDemoFields() : [],
+      systemMode: 'simulation',
+      weatherPreset: 'dry',
+      historyLog: loadSampleFields ? createInitialSeedLog() : [],
+    });
+    setActiveTab('overview');
+  };
 
-  const integrityItems = useMemo(
-    () =>
-      buildSystemIntegrityItems(
-        plotAFault.active || recommendationA.status === 'REVIEW',
-        plotBFault.active || recommendationB.status === 'REVIEW'
+  // Farm Settings save
+  const handleSaveFarm = (updatedFarm: FarmProfile) => {
+    setStore((prev) => ({ ...prev, farm: updatedFarm }));
+  };
+
+  // Full workspace reset (returns to onboarding)
+  const handleResetWorkspace = () => {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+    setStore({
+      farm: null,
+      fields: [],
+      systemMode: 'simulation',
+      weatherPreset: 'dry',
+      historyLog: [],
+    });
+    setDetailFieldId(null);
+    setApprovalFieldId(null);
+    setDrawerOpen(false);
+    setActiveTab('overview');
+  };
+
+  // Field Manager CRUD
+  const handleSaveField = (field: FieldRecord, isNew: boolean) => {
+    setStore((prev) => {
+      const nextFields = isNew
+        ? [...prev.fields, field]
+        : prev.fields.map((f) => (f.id === field.id ? field : f));
+      const nextLog = isNew
+        ? [
+            createAuditEntry({
+              field,
+              rainfallMm: WEATHER_PRESETS[prev.weatherPreset].rainfallMm,
+              recommendation: evaluateFieldRecommendation({
+                moisture: field.moisture,
+                threshold: field.baselineThreshold,
+                rainfallMm: WEATHER_PRESETS[prev.weatherPreset].rainfallMm,
+                sensorStatus: getEffectiveSensorStatus(field, prev.systemMode),
+              }).status,
+              farmerAction: 'Pending',
+              dataSourceTag: getDataSourceTag(field.dataSource, prev.systemMode),
+              effectiveMoisture: field.moisture,
+              note: 'New field registered in Field Manager.',
+            }),
+            ...prev.historyLog,
+          ]
+        : prev.historyLog;
+      return { ...prev, fields: nextFields, historyLog: nextLog };
+    });
+  };
+
+  const handleDeleteField = (fieldId: string) => {
+    setStore((prev) => ({
+      ...prev,
+      fields: prev.fields.filter((f) => f.id !== fieldId),
+    }));
+    if (detailFieldId === fieldId) setDetailFieldId(null);
+    if (approvalFieldId === fieldId) setApprovalFieldId(null);
+  };
+
+  // Hardware & Simulation controls (invalidate outdated approvals automatically)
+  const handleModeChange = (mode: SystemMode) => {
+    setStore((prev) => ({
+      ...prev,
+      systemMode: mode,
+      fields: prev.fields.map((f) => ({
+        ...f,
+        approvalAction: 'Pending',
+        approvalTimestamp: null,
+        approvalSnapshotKey: null,
+      })),
+    }));
+    setApprovalFieldId(null);
+  };
+
+  const handleWeatherChange = (preset: WeatherPreset) => {
+    setStore((prev) => ({
+      ...prev,
+      weatherPreset: preset,
+      fields: prev.fields.map((f) => ({
+        ...f,
+        approvalAction: 'Pending',
+        approvalTimestamp: null,
+        approvalSnapshotKey: null,
+      })),
+    }));
+    setApprovalFieldId(null);
+  };
+
+  const handleMoistureChange = (fieldId: string, moisture: number) => {
+    const ts = formatReadingTime(new Date());
+    setStore((prev) => ({
+      ...prev,
+      fields: prev.fields.map((f) =>
+        f.id === fieldId
+          ? {
+              ...f,
+              moisture,
+              lastUpdated: ts,
+              approvalAction: 'Pending',
+              approvalTimestamp: null,
+              approvalSnapshotKey: null,
+            }
+          : f
       ),
-    [plotAFault.active, plotBFault.active, recommendationA.status, recommendationB.status]
-  );
-
-  // Handlers that strictly clear outdated farmer approvals on any condition change
-  const handlePlotAMoistureChange = (val: number) => {
-    setPlotAMoisture(val);
-    setPlotATimestamp(formatReadingTimestamp(new Date()));
-    setPlotAApproval(INITIAL_APPROVAL);
-    if (reviewPlotId === 'plot-a') setReviewPlotId(null);
+    }));
+    if (approvalFieldId === fieldId) setApprovalFieldId(null);
   };
 
-  const handlePlotBMoistureChange = (val: number) => {
-    setPlotBMoisture(val);
-    setPlotBTimestamp(formatReadingTimestamp(new Date()));
-    setPlotBApproval(INITIAL_APPROVAL);
-    if (reviewPlotId === 'plot-b') setReviewPlotId(null);
+  const handleToggleFault = (fieldId: string) => {
+    const ts = formatReadingTime(new Date());
+    setStore((prev) => ({
+      ...prev,
+      fields: prev.fields.map((f) =>
+        f.id === fieldId
+          ? {
+              ...f,
+              sensorStatus: f.sensorStatus === 'fault' ? 'nominal' : 'fault',
+              lastUpdated: ts,
+              approvalAction: 'Pending',
+              approvalTimestamp: null,
+              approvalSnapshotKey: null,
+            }
+          : f
+      ),
+    }));
+    if (approvalFieldId === fieldId) setApprovalFieldId(null);
   };
 
-  const handlePlotAThresholdChange = (val: number) => {
-    setPlotAThreshold(val);
-    setPlotAApproval(INITIAL_APPROVAL);
-    if (reviewPlotId === 'plot-a') setReviewPlotId(null);
+  const handleResetReadings = () => {
+    const defaults = createInitialDemoFields();
+    const ts = formatReadingTime(new Date());
+    setStore((prev) => ({
+      ...prev,
+      weatherPreset: 'dry',
+      fields: prev.fields.map((f) => {
+        const match = defaults.find((d) => d.id === f.id);
+        return {
+          ...f,
+          moisture: match ? match.moisture : 34,
+          sensorStatus: 'nominal',
+          lastUpdated: ts,
+          approvalAction: 'Pending',
+          approvalTimestamp: null,
+          approvalSnapshotKey: null,
+        };
+      }),
+    }));
+    setApprovalFieldId(null);
   };
 
-  const handlePlotBThresholdChange = (val: number) => {
-    setPlotBThreshold(val);
-    setPlotBApproval(INITIAL_APPROVAL);
-    if (reviewPlotId === 'plot-b') setReviewPlotId(null);
+  // Farmer Approval / Dismissal -> Append to Immutable Audit Log
+  const handleFarmerDecision = (action: 'Approved' | 'Dismissed') => {
+    if (!approvalFieldId) return;
+    const field = store.fields.find((f) => f.id === approvalFieldId);
+    if (!field) return;
+    const evalRes = evaluations[field.id];
+    const effSensor = getEffectiveSensorStatus(field, store.systemMode);
+    if (action === 'Approved' && evalRes.status === 'REVIEW') return;
+
+    const tag = getDataSourceTag(field.dataSource, store.systemMode);
+    const snap = buildSnapshotKey(
+      field.moisture,
+      field.baselineThreshold,
+      weather.rainfallMm,
+      effSensor
+    );
+    const ts = formatReadingTime(new Date());
+
+    const entry = createAuditEntry({
+      field,
+      rainfallMm: weather.rainfallMm,
+      recommendation: evalRes.status,
+      farmerAction: action,
+      dataSourceTag: tag,
+      effectiveMoisture: effSensor === 'offline' ? null : field.moisture,
+      note:
+        action === 'Approved'
+          ? 'Farmer approved irrigation (demo only — no physical pump connected).'
+          : 'Farmer dismissed irrigation recommendation.',
+    });
+
+    setStore((prev) => ({
+      ...prev,
+      fields: prev.fields.map((f) =>
+        f.id === field.id
+          ? {
+              ...f,
+              approvalAction: action,
+              approvalTimestamp: ts,
+              approvalSnapshotKey: snap,
+            }
+          : f
+      ),
+      historyLog: [entry, ...prev.historyLog],
+    }));
+    setApprovalFieldId(null);
   };
 
-  const handleRainfallChange = (val: RainfallOption) => {
-    setRainfallForecast(val);
-    // Rainfall affects both plots, so clear both authorisations immediately
-    setPlotAApproval(INITIAL_APPROVAL);
-    setPlotBApproval(INITIAL_APPROVAL);
-    setReviewPlotId(null);
-  };
+  // Show Onboarding if no farm profile exists in localStorage
+  if (!store.farm) {
+    return <FarmOnboarding onComplete={handleCompleteOnboarding} />;
+  }
 
-  const handleSimulateFault = (
-    plotId: 'plot-a' | 'plot-b',
-    type: Exclude<FaultType, 'NONE'>
-  ) => {
-    const faultObj: PlotFaultState = {
-      active: true,
-      type,
-      simulatedValue: FAULT_PRESETS[type].value,
-    };
-    const ts = formatReadingTimestamp(new Date());
-    if (plotId === 'plot-a') {
-      setPlotAFault(faultObj);
-      setPlotATimestamp(ts);
-      setPlotAApproval(INITIAL_APPROVAL);
-    } else {
-      setPlotBFault(faultObj);
-      setPlotBTimestamp(ts);
-      setPlotBApproval(INITIAL_APPROVAL);
-    }
-    if (reviewPlotId === plotId) setReviewPlotId(null);
-  };
-
-  const handleClearFault = (plotId: 'plot-a' | 'plot-b') => {
-    const ts = formatReadingTimestamp(new Date());
-    if (plotId === 'plot-a') {
-      setPlotAFault(INITIAL_FAULT);
-      setPlotATimestamp(ts);
-      setPlotAApproval(INITIAL_APPROVAL);
-    } else {
-      setPlotBFault(INITIAL_FAULT);
-      setPlotBTimestamp(ts);
-      setPlotBApproval(INITIAL_APPROVAL);
-    }
-  };
-
-  const handleResetAll = () => {
-    const ts = formatReadingTimestamp(new Date());
-    setPlotAMoisture(PLOT_A.defaultMoisture);
-    setPlotBMoisture(PLOT_B.defaultMoisture);
-    setPlotAThreshold(PLOT_A.defaultThreshold);
-    setPlotBThreshold(PLOT_B.defaultThreshold);
-    setRainfallForecast(0);
-    setPlotAFault(INITIAL_FAULT);
-    setPlotBFault(INITIAL_FAULT);
-    setPlotAApproval(INITIAL_APPROVAL);
-    setPlotBApproval(INITIAL_APPROVAL);
-    setPlotATimestamp(ts);
-    setPlotBTimestamp(ts);
-    setReviewPlotId(null);
-  };
-
-  const handleConfirmApproval = () => {
-    const ts = formatReadingTimestamp(new Date());
-    if (reviewPlotId === 'plot-a' && recommendationA.status === 'IRRIGATE') {
-      setPlotAApproval({ status: 'AUTHORISED', updatedAt: ts });
-    } else if (reviewPlotId === 'plot-b' && recommendationB.status === 'IRRIGATE') {
-      setPlotBApproval({ status: 'AUTHORISED', updatedAt: ts });
-    }
-    setReviewPlotId(null);
-  };
-
-  const handleDismissApproval = () => {
-    const ts = formatReadingTimestamp(new Date());
-    if (reviewPlotId === 'plot-a') {
-      setPlotAApproval({ status: 'DISMISSED', updatedAt: ts });
-    } else if (reviewPlotId === 'plot-b') {
-      setPlotBApproval({ status: 'DISMISSED', updatedAt: ts });
-    }
-    setReviewPlotId(null);
-  };
-
-  const activeModalPlot =
-    reviewPlotId === 'plot-a' ? PLOT_A : reviewPlotId === 'plot-b' ? PLOT_B : null;
-  const activeModalMoisture = reviewPlotId === 'plot-a' ? effectiveA : effectiveB;
-  const activeModalThreshold =
-    reviewPlotId === 'plot-a' ? plotAThreshold : plotBThreshold;
-  const activeModalRecommendation =
-    reviewPlotId === 'plot-a'
-      ? recommendationA
-      : reviewPlotId === 'plot-b'
-      ? recommendationB
-      : null;
+  const detailField = detailFieldId
+    ? store.fields.find((f) => f.id === detailFieldId) ?? null
+    : null;
+  const approvalField = approvalFieldId
+    ? store.fields.find((f) => f.id === approvalFieldId) ?? null
+    : null;
 
   return (
     <div className="min-h-screen bg-[#f8fafc] text-[#0f172a] flex flex-col">
-      <Header currentTime={currentTime} />
+      <TopNav
+        farm={store.farm}
+        fieldCount={store.fields.length}
+        activeTab={activeTab}
+        systemMode={store.systemMode}
+        currentTime={currentTime}
+        drawerOpen={drawerOpen}
+        onSelectTab={setActiveTab}
+        onToggleDrawer={() => setDrawerOpen((prev) => !prev)}
+      />
 
-      <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 sm:px-6 lg:px-8 py-5 space-y-5">
-        {/* Overview Section */}
-        <OverviewMetrics
-          monitoredPlots={overview.monitoredPlots}
-          averageMoisture={overview.averageMoisture}
-          weather={weather}
-          attentionCount={overview.attentionCount}
-          irrigateCount={irrigateCount}
-          reviewCount={reviewCount}
-        />
-
-        {/* Expandable Interactive Demo Controls */}
-        <DemoControls
-          expanded={controlsExpanded}
-          onToggleExpanded={() => setControlsExpanded((prev) => !prev)}
-          plotAMoisture={plotAMoisture}
-          plotBMoisture={plotBMoisture}
-          rainfallForecast={rainfallForecast}
-          plotAFault={plotAFault}
-          plotBFault={plotBFault}
-          onPlotAMoistureChange={handlePlotAMoistureChange}
-          onPlotBMoistureChange={handlePlotBMoistureChange}
-          onRainfallChange={handleRainfallChange}
-          onSimulateFault={handleSimulateFault}
-          onClearFault={handleClearFault}
-          onResetAll={handleResetAll}
-        />
-
-        {/* Two-Plot Monitoring Grid */}
-        <section aria-label="Plot monitoring" className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-          <PlotCard
-            plot={PLOT_A}
-            effectiveMoisture={effectiveA}
-            threshold={plotAThreshold}
-            lastUpdated={plotATimestamp}
-            recommendation={recommendationA}
-            faultState={plotAFault}
-            approval={plotAApproval}
-            onThresholdChange={handlePlotAThresholdChange}
-            onOpenReview={() => setReviewPlotId('plot-a')}
-            onClearFault={() => handleClearFault('plot-a')}
+      <main className="mx-auto w-full max-w-[1320px] flex-1 px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+        {/* Top-level collapsible Simulation Drawer */}
+        {drawerOpen && activeTab !== 'hardware' && (
+          <SimulationPanel
+            compact
+            fields={store.fields}
+            systemMode={store.systemMode}
+            weatherPreset={store.weatherPreset}
+            onModeChange={handleModeChange}
+            onWeatherChange={handleWeatherChange}
+            onMoistureChange={handleMoistureChange}
+            onToggleFault={handleToggleFault}
+            onResetReadings={handleResetReadings}
           />
+        )}
 
-          <PlotCard
-            plot={PLOT_B}
-            effectiveMoisture={effectiveB}
-            threshold={plotBThreshold}
-            lastUpdated={plotBTimestamp}
-            recommendation={recommendationB}
-            faultState={plotBFault}
-            approval={plotBApproval}
-            onThresholdChange={handlePlotBThresholdChange}
-            onOpenReview={() => setReviewPlotId('plot-b')}
-            onClearFault={() => handleClearFault('plot-b')}
+        {activeTab === 'overview' && (
+          <OverviewTab
+            fields={store.fields}
+            evaluations={evaluations}
+            summary={summary}
+            weather={weather}
+            systemMode={store.systemMode}
+            onSelectField={setDetailFieldId}
+            onOpenApproval={setApprovalFieldId}
+            onOpenAddField={() => setActiveTab('fields')}
           />
-        </section>
+        )}
 
-        {/* Weather, Deterministic Rule Priority & System Data Integrity */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-          <div className="flex flex-col gap-5">
-            <WeatherPanel weather={weather} />
-            <DecisionRulesCard />
-          </div>
-          <SystemIntegrityPanel items={integrityItems} />
-        </div>
+        {activeTab === 'fields' && (
+          <FieldManager
+            fields={store.fields}
+            onSaveField={handleSaveField}
+            onDeleteField={handleDeleteField}
+          />
+        )}
+
+        {activeTab === 'hardware' && (
+          <SimulationPanel
+            fields={store.fields}
+            systemMode={store.systemMode}
+            weatherPreset={store.weatherPreset}
+            onModeChange={handleModeChange}
+            onWeatherChange={handleWeatherChange}
+            onMoistureChange={handleMoistureChange}
+            onToggleFault={handleToggleFault}
+            onResetReadings={handleResetReadings}
+          />
+        )}
+
+        {activeTab === 'history' && (
+          <AdvisoryHistoryTab entries={store.historyLog} />
+        )}
+
+        {activeTab === 'settings' && (
+          <FarmSettings
+            farm={store.farm}
+            onSaveFarm={handleSaveFarm}
+            onResetWorkspace={handleResetWorkspace}
+          />
+        )}
       </main>
 
       <footer className="mt-6 border-t border-[#e2e8f0] bg-white">
-        <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-[#64748b]">
+        <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-[#64748b]">
           <p>
-            ARVUM Prototype Demonstration · Farmer-controlled decision support only. No physical sensors, weather APIs, or irrigation pumps are connected.
+            ARVUM 2.0 Prototype · Farmer-controlled decision support persisted in browser localStorage. No physical sensors, weather APIs, or pumps connected.
           </p>
           <p className="whitespace-nowrap">
-            Nashik, Maharashtra, India
+            {store.farm.district}, {store.farm.state}, {store.farm.country}
           </p>
         </div>
       </footer>
 
+      <FieldDetailModal
+        field={detailField}
+        recommendation={detailField ? evaluations[detailField.id] : null}
+        weather={weather}
+        systemMode={store.systemMode}
+        onClose={() => setDetailFieldId(null)}
+        onOpenApproval={setApprovalFieldId}
+      />
+
       <FarmerApprovalModal
-        open={reviewPlotId !== null}
-        plot={activeModalPlot}
-        effectiveMoisture={activeModalMoisture}
-        threshold={activeModalThreshold}
-        rainfallForecast={rainfallForecast}
-        recommendation={activeModalRecommendation}
-        onConfirm={handleConfirmApproval}
-        onDismiss={handleDismissApproval}
-        onClose={() => setReviewPlotId(null)}
+        open={approvalField !== null}
+        field={approvalField}
+        weather={weather}
+        recommendation={approvalField ? evaluations[approvalField.id] : null}
+        dataSourceTag={
+          approvalField
+            ? getDataSourceTag(approvalField.dataSource, store.systemMode)
+            : null
+        }
+        onApprove={() => handleFarmerDecision('Approved')}
+        onDismiss={() => handleFarmerDecision('Dismissed')}
+        onClose={() => setApprovalFieldId(null)}
       />
     </div>
   );

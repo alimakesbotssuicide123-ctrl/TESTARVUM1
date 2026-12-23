@@ -1,26 +1,48 @@
 export type RecommendationStatus = 'IRRIGATE' | 'WAIT' | 'REVIEW';
 
-export type ApprovalState = 'NONE' | 'AUTHORISED' | 'DISMISSED';
+export type ApprovalAction = 'Approved' | 'Dismissed' | 'Pending';
 
-export type SensorSource = 'simulated' | 'esp32';
+export type SystemMode = 'simulation' | 'manual' | 'live';
 
-export type FaultType = 'NONE' | 'LOW_ANOMALY' | 'HIGH_ANOMALY';
+export type DataSourceType = 'Live ESP32 Pin' | 'Manual Entry' | 'Simulated Probe';
 
-export type IntegrityStatus =
-  | 'Simulated'
-  | 'Connected'
-  | 'Fault'
-  | 'Not connected'
-  | 'Configured'
-  | 'Active';
+export type DataSourceTag = '[LIVE SENSOR]' | '[MANUAL ENTRY]' | '[SIMULATED]';
 
-export type RainfallOption = 0 | 2 | 10;
+export type GrowthStage =
+  | 'Initial'
+  | 'Vegetative'
+  | 'Flowering/Fruit Set'
+  | 'Ripening';
 
-export interface MoistureReading {
-  value: number;
-  timestamp: string;
-  source: SensorSource;
-  unit: '%';
+export type IrrigationMethod = 'Drip' | 'Sprinkler' | 'Surface';
+
+export type SoilType = 'Sandy' | 'Loamy' | 'Clay/Vertisol' | 'Silty' | 'Mixed';
+
+export type AreaUnit = 'Hectares' | 'Acres';
+
+export type WeatherPreset = 'dry' | 'drizzle' | 'heavy_rain';
+
+export type SensorStatus = 'nominal' | 'fault' | 'offline';
+
+export type NavTab =
+  | 'overview'
+  | 'fields'
+  | 'hardware'
+  | 'history'
+  | 'settings';
+
+export type PhClassification = 'Acidic' | 'Neutral' | 'Alkaline' | 'Not specified';
+
+export interface FarmProfile {
+  name: string;
+  country: string;
+  state: string;
+  district: string;
+  village: string;
+  coordinates: string;
+  totalAreaValue: number;
+  totalAreaUnit: AreaUnit;
+  updatedAt: string;
 }
 
 export interface HistoryPoint {
@@ -28,51 +50,66 @@ export interface HistoryPoint {
   moisture: number;
 }
 
-export interface PlotProfile {
-  id: 'plot-a' | 'plot-b';
-  code: 'Plot A' | 'Plot B';
+export interface FieldRecord {
+  id: string;
   name: string;
-  crop: string;
-  growthStage: string;
-  defaultThreshold: number;
-  defaultMoisture: number;
+  areaValue: number;
+  areaUnit: AreaUnit;
+  cropType: string;
+  variety: string;
+  growthStage: GrowthStage;
+  irrigationMethod: IrrigationMethod;
+  soilType: SoilType;
+  soilPh: number | null;
+  drainageNotes: string;
+  organicMatterNotes: string;
+  dataSource: DataSourceType;
+  esp32Pin: string;
+  baselineThreshold: number;
+  moisture: number;
+  sensorStatus: SensorStatus;
+  lastUpdated: string;
   history: HistoryPoint[];
-  areaLabel: string;
-  sensorNodeId: string;
+  approvalAction: ApprovalAction;
+  approvalTimestamp: string | null;
+  approvalSnapshotKey: string | null;
 }
 
 export interface RecommendationResult {
   status: RecommendationStatus;
   explanation: string;
+  nextStep: string;
   triggeredRule: 1 | 2 | 3 | 4;
   ruleLabel: string;
 }
 
-export interface PlotFaultState {
-  active: boolean;
-  type: FaultType;
-  simulatedValue: number | null;
-}
-
-export interface PlotApprovalRecord {
-  status: ApprovalState;
-  updatedAt: string | null;
-}
-
-export interface WeatherTelemetry {
-  stationName: string;
-  location: string;
+export interface WeatherState {
+  preset: WeatherPreset;
+  rainfallMm: number;
   temperatureC: number;
   humidityPct: number;
   windSpeedKmh: number;
-  rainfallForecastMm: RainfallOption;
   conditions: string;
-  sourceLabel: string;
+  stationLabel: string;
 }
 
-export interface SystemIntegrityItem {
+export interface AuditLogEntry {
   id: string;
-  component: string;
-  status: IntegrityStatus;
-  detail: string;
+  timestamp: string;
+  fieldId: string;
+  fieldName: string;
+  moisturePct: number | null;
+  rainfallMm: number;
+  recommendation: RecommendationStatus;
+  farmerAction: ApprovalAction;
+  dataSourceTag: DataSourceTag;
+  note: string;
+}
+
+export interface ArvumStoreState {
+  farm: FarmProfile | null;
+  fields: FieldRecord[];
+  systemMode: SystemMode;
+  weatherPreset: WeatherPreset;
+  historyLog: AuditLogEntry[];
 }

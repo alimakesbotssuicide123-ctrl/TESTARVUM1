@@ -3,13 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ARVUM — Smarter irrigation. Stronger harvests.</title>
+    <title>ARVUM 2.0 — Smarter irrigation. Stronger harvests.</title>
     <meta
       name="description"
-      content="ARVUM is a farmer-controlled precision irrigation advisory prototype for smallholder table grape farmers in Nashik, Maharashtra, India."
+      content="ARVUM 2.0 is a farmer-controlled precision irrigation advisory system prototype for smallholders in Nashik, Maharashtra, India."
     />
 
-    <!-- Typography (Google Fonts; internet required for external font & CDN assets) -->
+    <!-- Typography (Google Fonts; internet required for external CDN & font resources) -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -28,18 +28,14 @@
               sans: ['"DM Sans"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
               mono: ['"IBM Plex Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
             },
-            colors: {
-              forest: '#064e3b',
-              emeraldBrand: '#10b981',
-            },
           },
         },
       };
     </script>
 
-    <!-- React 18, React DOM 18 & Babel Standalone CDN -->
-    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- React 18 & Babel Standalone CDN -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 
     <style>
@@ -73,10 +69,6 @@
         border: 2px solid #ffffff;
         box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
         cursor: pointer;
-        transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
-      }
-      input[type='range'].arvum-slider::-webkit-slider-thumb:hover {
-        transform: scale(1.1);
       }
       input[type='range'].arvum-slider::-moz-range-thumb {
         width: 18px;
@@ -108,240 +100,101 @@
       const { useState, useEffect, useMemo, useRef } = React;
 
       /* =========================================================================
-       * 1. SIMULATION DATA (Isolated for future ESP32 telemetry replacement)
+       * 1. CONSTANTS, CROP PRESETS & SIMULATION DATA
        * ========================================================================= */
-      const REGION_LABEL = 'Nashik, Maharashtra, India';
-      const PROTOTYPE_LABEL = 'Prototype Demonstration';
-      const SYSTEM_STATUS_LABEL = 'System Active · Demo Telemetry Mode';
-      const WEATHER_BANNER_LABEL = 'Demonstration Weather Data · Nashik Station Simulated';
-      const RAINFALL_OPTIONS = [0, 2, 10];
+      const STORAGE_KEY = 'arvum_v2_state';
+      const GROWTH_STAGES = ['Initial', 'Vegetative', 'Flowering/Fruit Set', 'Ripening'];
+      const IRRIGATION_METHODS = ['Drip', 'Sprinkler', 'Surface'];
+      const SOIL_TYPES = ['Sandy', 'Loamy', 'Clay/Vertisol', 'Silty', 'Mixed'];
+      const DATA_SOURCES = ['Simulated Probe', 'Manual Entry', 'Live ESP32 Pin'];
+      const AREA_UNITS = ['Hectares', 'Acres'];
 
-      const FAULT_PRESETS = {
-        LOW_ANOMALY: {
-          label: 'Unrealistic Low (2%)',
-          value: 2,
-          description: 'Simulates a disconnected or dry-air probe reading.',
-        },
-        HIGH_ANOMALY: {
-          label: 'Unrealistic High (98%)',
-          value: 98,
-          description: 'Simulates a shorted cable or flooded sensor housing.',
-        },
-      };
-
-      const INITIAL_PLOTS = [
+      const CROP_PRESETS = [
         {
-          id: 'plot-a',
-          code: 'Plot A',
-          name: 'North Plot',
-          crop: 'Table Grapes',
-          growthStage: 'Vegetative Stage',
-          defaultThreshold: 30,
-          defaultMoisture: 26,
-          areaLabel: 'Simulated vineyard block · Zone N1',
-          sensorNodeId: 'SIM-NODE-N1',
-          history: [
-            { day: 'Mon', moisture: 38 },
-            { day: 'Tue', moisture: 35 },
-            { day: 'Wed', moisture: 33 },
-            { day: 'Thu', moisture: 31 },
-            { day: 'Fri', moisture: 29 },
-            { day: 'Sat', moisture: 27 },
-            { day: 'Sun', moisture: 26 },
-          ],
+          cropType: 'Grapes',
+          defaultVariety: 'Thompson Seedless',
+          stageThresholds: { Initial: 32, Vegetative: 30, 'Flowering/Fruit Set': 38, Ripening: 26 },
         },
         {
-          id: 'plot-b',
-          code: 'Plot B',
-          name: 'South Plot',
-          crop: 'Table Grapes',
-          growthStage: 'Shoot Growth Stage',
-          defaultThreshold: 35,
-          defaultMoisture: 42,
-          areaLabel: 'Simulated vineyard block · Zone S1',
-          sensorNodeId: 'SIM-NODE-S1',
-          history: [
-            { day: 'Mon', moisture: 49 },
-            { day: 'Tue', moisture: 47 },
-            { day: 'Wed', moisture: 45 },
-            { day: 'Thu', moisture: 44 },
-            { day: 'Fri', moisture: 43 },
-            { day: 'Sat', moisture: 42 },
-            { day: 'Sun', moisture: 42 },
-          ],
+          cropType: 'Pomegranate',
+          defaultVariety: 'Bhagwa',
+          stageThresholds: { Initial: 30, Vegetative: 32, 'Flowering/Fruit Set': 40, Ripening: 28 },
+        },
+        {
+          cropType: 'Onion',
+          defaultVariety: 'Nashik Red (N-53)',
+          stageThresholds: { Initial: 35, Vegetative: 42, 'Flowering/Fruit Set': 45, Ripening: 25 },
+        },
+        {
+          cropType: 'Tomato',
+          defaultVariety: 'Abhinav Hybrid',
+          stageThresholds: { Initial: 34, Vegetative: 38, 'Flowering/Fruit Set': 44, Ripening: 32 },
+        },
+        {
+          cropType: 'Other',
+          defaultVariety: 'Custom Variety',
+          stageThresholds: { Initial: 30, Vegetative: 32, 'Flowering/Fruit Set': 38, Ripening: 28 },
         },
       ];
 
-      const BASE_WEATHER_BY_RAINFALL = {
-        0: {
-          stationName: 'Nashik Station Simulated',
-          location: 'Nashik',
+      const WEATHER_PRESETS = {
+        dry: {
+          preset: 'dry',
+          rainfallMm: 0,
           temperatureC: 32,
           humidityPct: 48,
           windSpeedKmh: 14,
-          conditions: 'Partly Cloudy',
-          sourceLabel: WEATHER_BANNER_LABEL,
+          conditions: 'Dry / Partly Cloudy',
+          stationLabel: 'Simulated Nashik Station · Prototype Weather',
         },
-        2: {
-          stationName: 'Nashik Station Simulated',
-          location: 'Nashik',
-          temperatureC: 30,
-          humidityPct: 62,
-          windSpeedKmh: 17,
-          conditions: 'Scattered Cloud',
-          sourceLabel: WEATHER_BANNER_LABEL,
+        drizzle: {
+          preset: 'drizzle',
+          rainfallMm: 2.5,
+          temperatureC: 29,
+          humidityPct: 68,
+          windSpeedKmh: 18,
+          conditions: 'Light Drizzle',
+          stationLabel: 'Simulated Nashik Station · Prototype Weather',
         },
-        10: {
-          stationName: 'Nashik Station Simulated',
-          location: 'Nashik',
-          temperatureC: 27,
-          humidityPct: 81,
-          windSpeedKmh: 22,
-          conditions: 'Rain Forecast',
-          sourceLabel: WEATHER_BANNER_LABEL,
+        heavy_rain: {
+          preset: 'heavy_rain',
+          rainfallMm: 12,
+          temperatureC: 25,
+          humidityPct: 86,
+          windSpeedKmh: 24,
+          conditions: 'Heavy Rain Forecast',
+          stationLabel: 'Simulated Nashik Station · Prototype Weather',
         },
       };
 
-      function getSimulatedWeather(rainfallForecastMm) {
+      const NAV_TABS = [
+        { id: 'overview', label: 'Farm Overview' },
+        { id: 'fields', label: 'Field Manager' },
+        { id: 'hardware', label: 'Hardware & Simulation' },
+        { id: 'history', label: 'Advisory History' },
+        { id: 'settings', label: 'Farm Settings' },
+      ];
+
+      function getSuggestedThreshold(cropType, stage) {
+        const match = CROP_PRESETS.find((c) => c.cropType.toLowerCase() === cropType.toLowerCase());
+        return match ? match.stageThresholds[stage] : 32;
+      }
+
+      function createSampleFarm() {
         return {
-          ...BASE_WEATHER_BY_RAINFALL[rainfallForecastMm],
-          rainfallForecastMm,
+          name: 'Patil Heritage Vineyards',
+          country: 'India',
+          state: 'Maharashtra',
+          district: 'Nashik',
+          village: 'Niphad',
+          coordinates: '20.0757° N, 74.1112° E',
+          totalAreaValue: 4.5,
+          totalAreaUnit: 'Hectares',
+          updatedAt: new Date().toLocaleString('en-IN'),
         };
       }
 
-      /* =========================================================================
-       * 2. DETERMINISTIC RULE-BASED RECOMMENDATION ENGINE
-       * ========================================================================= */
-      function evaluatePlotRecommendation(moisture, cropThreshold, rainfallForecast) {
-        // Rule 1 — Sensor integrity
-        if (moisture <= 5 || moisture >= 95) {
-          return {
-            status: 'REVIEW',
-            explanation:
-              'Sensor integrity anomaly. Verify the reading before making an irrigation decision.',
-            triggeredRule: 1,
-            ruleLabel: 'Rule 1 · Sensor integrity',
-          };
-        }
-
-        // Rule 2 — Rainfall forecast
-        if (rainfallForecast >= 5) {
-          return {
-            status: 'WAIT',
-            explanation:
-              'Rainfall is forecast. Consider delaying irrigation to avoid unnecessary water application.',
-            triggeredRule: 2,
-            ruleLabel: 'Rule 2 · Rainfall forecast',
-          };
-        }
-
-        // Rule 3 — Soil moisture at or below threshold
-        if (moisture <= cropThreshold) {
-          return {
-            status: 'IRRIGATE',
-            explanation:
-              'Soil moisture is at or below the demonstration management threshold. Review the field conditions and consider irrigation.',
-            triggeredRule: 3,
-            ruleLabel: 'Rule 3 · Below threshold',
-          };
-        }
-
-        // Rule 4 — Adequate moisture
-        return {
-          status: 'WAIT',
-          explanation: 'Soil moisture is above the demonstration management threshold.',
-          triggeredRule: 4,
-          ruleLabel: 'Rule 4 · Adequate moisture',
-        };
-      }
-
-      function getEffectiveMoisture(sliderMoisture, faultState) {
-        if (faultState.active && faultState.simulatedValue !== null) {
-          return faultState.simulatedValue;
-        }
-        return sliderMoisture;
-      }
-
-      function calculateOverviewMetrics(moistures, statuses) {
-        const monitoredPlots = moistures.length;
-        const averageMoisture =
-          monitoredPlots === 0
-            ? 0
-            : Math.round((moistures.reduce((sum, v) => sum + v, 0) / monitoredPlots) * 10) / 10;
-        const attentionCount = statuses.filter(
-          (status) => status === 'IRRIGATE' || status === 'REVIEW'
-        ).length;
-        return { monitoredPlots, averageMoisture, attentionCount };
-      }
-
-      function buildSystemIntegrityItems(plotAFault, plotBFault) {
-        return [
-          {
-            id: 'moisture-a',
-            component: 'Soil moisture — Plot A',
-            status: plotAFault ? 'Fault' : 'Simulated',
-            detail: plotAFault
-              ? 'Simulated abnormal reading active'
-              : 'Interactive demo telemetry',
-          },
-          {
-            id: 'moisture-b',
-            component: 'Soil moisture — Plot B',
-            status: plotBFault ? 'Fault' : 'Simulated',
-            detail: plotBFault
-              ? 'Simulated abnormal reading active'
-              : 'Interactive demo telemetry',
-          },
-          {
-            id: 'weather',
-            component: 'Weather data',
-            status: 'Simulated',
-            detail: 'Nashik Station Simulated',
-          },
-          {
-            id: 'crop-profile',
-            component: 'Crop profile',
-            status: 'Configured',
-            detail: 'Table Grapes baseline profiles',
-          },
-          {
-            id: 'engine',
-            component: 'Recommendation engine',
-            status: 'Active',
-            detail: 'Deterministic 4-rule evaluation',
-          },
-          {
-            id: 'esp32',
-            component: 'ESP32 hardware',
-            status: 'Not connected',
-            detail: 'No physical field nodes paired',
-          },
-          {
-            id: 'pump',
-            component: 'Pump control',
-            status: 'Not connected',
-            detail: 'Farmer retains manual authority',
-          },
-        ];
-      }
-
-      function formatDynamicDateTime(date) {
-        const datePart = date.toLocaleDateString('en-IN', {
-          weekday: 'short',
-          day: 'numeric',
-          month: 'short',
-          year: 'numeric',
-        });
-        const timePart = date.toLocaleTimeString('en-IN', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: true,
-        });
-        return `${datePart} · ${timePart}`;
-      }
-
-      function formatReadingTimestamp(date) {
+      function formatReadingTime(date) {
         return date.toLocaleTimeString('en-IN', {
           hour: '2-digit',
           minute: '2-digit',
@@ -350,7 +203,264 @@
         });
       }
 
-      function getStatusPalette(status) {
+      function formatDynamicDateTime(date) {
+        const d = date.toLocaleDateString('en-IN', {
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        });
+        return `${d} · ${formatReadingTime(date)}`;
+      }
+
+      function createInitialDemoFields() {
+        const nowStr = formatReadingTime(new Date());
+        return [
+          {
+            id: 'fld-north-grapes',
+            name: 'Block A - North Grapes',
+            areaValue: 1.8,
+            areaUnit: 'Hectares',
+            cropType: 'Grapes',
+            variety: 'Thompson Seedless',
+            growthStage: 'Vegetative',
+            irrigationMethod: 'Drip',
+            soilType: 'Clay/Vertisol',
+            soilPh: 7.1,
+            drainageNotes: 'Moderate drainage; raised bed rows reduce waterlogging.',
+            organicMatterNotes: 'FYM compost applied pre-pruning (demo note).',
+            dataSource: 'Simulated Probe',
+            esp32Pin: 'GPIO 34',
+            baselineThreshold: 30,
+            moisture: 24,
+            sensorStatus: 'nominal',
+            lastUpdated: nowStr,
+            history: [
+              { day: 'Mon', moisture: 38 },
+              { day: 'Tue', moisture: 35 },
+              { day: 'Wed', moisture: 33 },
+              { day: 'Thu', moisture: 31 },
+              { day: 'Fri', moisture: 28 },
+              { day: 'Sat', moisture: 26 },
+              { day: 'Sun', moisture: 24 },
+            ],
+            approvalAction: 'Pending',
+            approvalTimestamp: null,
+            approvalSnapshotKey: null,
+          },
+          {
+            id: 'fld-south-seedless',
+            name: 'Block B - South Seedless',
+            areaValue: 1.5,
+            areaUnit: 'Hectares',
+            cropType: 'Grapes',
+            variety: 'Thompson Seedless',
+            growthStage: 'Flowering/Fruit Set',
+            irrigationMethod: 'Drip',
+            soilType: 'Loamy',
+            soilPh: 6.8,
+            drainageNotes: 'Well-drained gravelly loam along gentle slope.',
+            organicMatterNotes: 'Mulched vine row strips (demo note).',
+            dataSource: 'Simulated Probe',
+            esp32Pin: 'GPIO 35',
+            baselineThreshold: 38,
+            moisture: 44,
+            sensorStatus: 'nominal',
+            lastUpdated: nowStr,
+            history: [
+              { day: 'Mon', moisture: 51 },
+              { day: 'Tue', moisture: 49 },
+              { day: 'Wed', moisture: 48 },
+              { day: 'Thu', moisture: 46 },
+              { day: 'Fri', moisture: 45 },
+              { day: 'Sat', moisture: 44 },
+              { day: 'Sun', moisture: 44 },
+            ],
+            approvalAction: 'Pending',
+            approvalTimestamp: null,
+            approvalSnapshotKey: null,
+          },
+          {
+            id: 'fld-east-pomegranate',
+            name: 'Block C - East Orchard',
+            areaValue: 1.2,
+            areaUnit: 'Hectares',
+            cropType: 'Pomegranate',
+            variety: 'Bhagwa',
+            growthStage: 'Ripening',
+            irrigationMethod: 'Drip',
+            soilType: 'Sandy',
+            soilPh: 7.7,
+            drainageNotes: 'Fast draining shallow red soil; monitor dry spikes.',
+            organicMatterNotes: 'Low organic carbon noted; cover crop trial planned.',
+            dataSource: 'Manual Entry',
+            esp32Pin: 'GPIO 32',
+            baselineThreshold: 28,
+            moisture: 31,
+            sensorStatus: 'nominal',
+            lastUpdated: nowStr,
+            history: [
+              { day: 'Mon', moisture: 37 },
+              { day: 'Tue', moisture: 36 },
+              { day: 'Wed', moisture: 35 },
+              { day: 'Thu', moisture: 33 },
+              { day: 'Fri', moisture: 32 },
+              { day: 'Sat', moisture: 31 },
+              { day: 'Sun', moisture: 31 },
+            ],
+            approvalAction: 'Pending',
+            approvalTimestamp: null,
+            approvalSnapshotKey: null,
+          },
+        ];
+      }
+
+      function createInitialSeedLog() {
+        return [
+          {
+            id: 'log-seed-1',
+            timestamp: new Date(Date.now() - 1000 * 60 * 60 * 4).toLocaleString('en-IN'),
+            fieldId: 'fld-south-seedless',
+            fieldName: 'Block B - South Seedless',
+            moisturePct: 45,
+            rainfallMm: 0,
+            recommendation: 'WAIT',
+            farmerAction: 'Pending',
+            dataSourceTag: '[SIMULATED]',
+            note: 'Demo seed log · Root zone moisture adequate during flowering stage.',
+          },
+        ];
+      }
+
+      /* =========================================================================
+       * 2. DETERMINISTIC 3-STATE RECOMMENDATION ENGINE & HELPERS
+       * ========================================================================= */
+      function evaluateFieldRecommendation({ moisture, threshold, rainfallMm, sensorStatus }) {
+        if (
+          sensorStatus === 'fault' ||
+          sensorStatus === 'offline' ||
+          Number.isNaN(moisture) ||
+          moisture <= 5 ||
+          moisture >= 95
+        ) {
+          return {
+            status: 'REVIEW',
+            explanation:
+              sensorStatus === 'offline'
+                ? 'Sensor offline or not paired; inspect ESP32 hardware or switch to Manual / Simulation Mode.'
+                : 'Sensor anomaly detected; inspect hardware or soil contact',
+            nextStep:
+              sensorStatus === 'offline'
+                ? 'Pair an ESP32 pin or switch this field to Manual Entry / Simulated Probe in Field Manager.'
+                : 'Inspect probe burial depth, cable continuity, and soil contact before irrigating.',
+            triggeredRule: 1,
+            ruleLabel: 'Rule 1 · Sensor Check',
+          };
+        }
+        if (rainfallMm >= 5.0) {
+          return {
+            status: 'WAIT',
+            explanation: 'Imminent rainfall expected within 24h; postpone irrigation',
+            nextStep: 'Hold irrigation and re-evaluate soil moisture after forecast rainfall passes.',
+            triggeredRule: 2,
+            ruleLabel: 'Rule 2 · Rain Forecast',
+          };
+        }
+        if (moisture <= threshold) {
+          return {
+            status: 'IRRIGATE',
+            explanation: 'Moisture below management threshold for current growth stage',
+            nextStep:
+              'Farmer should review field conditions and click Review & Authorise to record approval or dismissal.',
+            triggeredRule: 3,
+            ruleLabel: 'Rule 3 · Moisture Deficit',
+          };
+        }
+        return {
+          status: 'WAIT',
+          explanation: 'Root zone moisture currently adequate',
+          nextStep: 'Continue routine monitoring; no irrigation needed at this reading.',
+          triggeredRule: 4,
+          ruleLabel: 'Rule 4 · Moisture Adequate',
+        };
+      }
+
+      function classifySoilPh(ph) {
+        if (ph === null || ph === undefined || Number.isNaN(ph)) return 'Not specified';
+        if (ph < 6.5) return 'Acidic';
+        if (ph <= 7.5) return 'Neutral';
+        return 'Alkaline';
+      }
+
+      function convertAreaToHectares(value, unit) {
+        if (!Number.isFinite(value) || value < 0) return 0;
+        return unit === 'Acres' ? value * 0.404686 : value;
+      }
+
+      function getEffectiveSensorStatus(field, systemMode) {
+        if (field.sensorStatus === 'fault') return 'fault';
+        if (systemMode === 'live' && field.dataSource === 'Live ESP32 Pin') return 'offline';
+        return 'nominal';
+      }
+
+      function getDataSourceTag(fieldSource, systemMode) {
+        if (systemMode === 'manual') return '[MANUAL ENTRY]';
+        if (systemMode === 'simulation') return '[SIMULATED]';
+        if (fieldSource === 'Live ESP32 Pin') return '[LIVE SENSOR]';
+        if (fieldSource === 'Manual Entry') return '[MANUAL ENTRY]';
+        return '[SIMULATED]';
+      }
+
+      function buildSnapshotKey(moisture, threshold, rainfallMm, sensorStatus) {
+        return `${moisture}|${threshold}|${rainfallMm}|${sensorStatus}`;
+      }
+
+      function calculateFarmSummary(fields, evaluations) {
+        const totalAreaHectares =
+          Math.round(
+            fields.reduce((sum, f) => sum + convertAreaToHectares(f.areaValue, f.areaUnit), 0) * 100
+          ) / 100;
+        let irrigateCount = 0;
+        let waitCount = 0;
+        let reviewCount = 0;
+        for (const ev of evaluations) {
+          if (ev.status === 'IRRIGATE') irrigateCount += 1;
+          else if (ev.status === 'WAIT') waitCount += 1;
+          else reviewCount += 1;
+        }
+        return {
+          totalAreaHectares,
+          fieldsMonitored: fields.length,
+          irrigateCount,
+          waitCount,
+          reviewCount,
+        };
+      }
+
+      function createAuditEntry({
+        field,
+        rainfallMm,
+        recommendation,
+        farmerAction,
+        dataSourceTag,
+        effectiveMoisture,
+        note,
+      }) {
+        return {
+          id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          timestamp: new Date().toLocaleString('en-IN'),
+          fieldId: field.id,
+          fieldName: field.name,
+          moisturePct: effectiveMoisture,
+          rainfallMm,
+          recommendation,
+          farmerAction,
+          dataSourceTag,
+          note,
+        };
+      }
+
+      function getStatusStyles(status) {
         switch (status) {
           case 'IRRIGATE':
             return {
@@ -358,8 +468,8 @@
               text: 'text-[#064e3b]',
               bg: 'bg-emerald-50',
               border: 'border-emerald-200',
-              dot: 'bg-[#10b981]',
               accentHex: '#10b981',
+              badgeBg: 'bg-emerald-100 text-[#064e3b] border-emerald-200',
             };
           case 'WAIT':
             return {
@@ -367,189 +477,24 @@
               text: 'text-blue-900',
               bg: 'bg-blue-50',
               border: 'border-blue-200',
-              dot: 'bg-blue-600',
               accentHex: '#2563eb',
+              badgeBg: 'bg-blue-100 text-blue-900 border-blue-200',
             };
-          case 'REVIEW':
+          default:
             return {
               label: 'REVIEW',
               text: 'text-amber-900',
               bg: 'bg-amber-50',
               border: 'border-amber-200',
-              dot: 'bg-amber-500',
               accentHex: '#d97706',
+              badgeBg: 'bg-amber-100 text-amber-900 border-amber-200',
             };
-          default:
-            return {
-              label: 'WAIT',
-              text: 'text-blue-900',
-              bg: 'bg-blue-50',
-              border: 'border-blue-200',
-              dot: 'bg-blue-600',
-              accentHex: '#2563eb',
-            };
-        }
-      }
-
-      function getIntegrityStatusClasses(status) {
-        switch (status) {
-          case 'Active':
-            return { text: 'text-[#064e3b]', dot: 'bg-[#10b981]' };
-          case 'Configured':
-            return { text: 'text-[#064e3b]', dot: 'bg-[#064e3b]' };
-          case 'Simulated':
-            return { text: 'text-blue-800', dot: 'bg-blue-600' };
-          case 'Fault':
-            return { text: 'text-amber-800', dot: 'bg-amber-500' };
-          case 'Not connected':
-            return { text: 'text-[#64748b]', dot: 'bg-slate-400' };
-          default:
-            return { text: 'text-[#64748b]', dot: 'bg-slate-400' };
         }
       }
 
       /* =========================================================================
-       * 3. MODULAR UI COMPONENTS
+       * 3. VISUALISATIONS (Inline SVG Gauge & 7-Day Moisture Chart)
        * ========================================================================= */
-      function Header({ currentTime }) {
-        return (
-          <header className="border-b border-[#e2e8f0] bg-white">
-            <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 py-3.5">
-              <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
-                <div className="flex items-start sm:items-center gap-3.5 min-w-0">
-                  <div
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#064e3b] text-white"
-                    aria-hidden="true"
-                  >
-                    <svg viewBox="0 0 28 28" className="h-6 w-6" fill="none">
-                      <path
-                        d="M14 4C14 4 7 11.4 7 16.5C7 20.366 10.134 23.5 14 23.5C17.866 23.5 21 20.366 21 16.5C21 11.4 14 4 14 4Z"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                      <path d="M14 11V20.5" stroke="#10b981" strokeWidth="1.8" strokeLinecap="round" />
-                      <path d="M14 14.5L17.5 12" stroke="#10b981" strokeWidth="1.6" strokeLinecap="round" />
-                      <path d="M14 17.2L10.5 14.7" stroke="#10b981" strokeWidth="1.6" strokeLinecap="round" />
-                    </svg>
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                      <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#0f172a] leading-tight">
-                        ARVUM
-                      </h1>
-                      <span className="text-xs font-medium text-[#064e3b]">
-                        {PROTOTYPE_LABEL}
-                      </span>
-                    </div>
-                    <p className="text-xs sm:text-sm text-[#64748b] leading-snug mt-0.5">
-                      Smarter irrigation. Stronger harvests.{' '}
-                      <span className="text-slate-300" aria-hidden="true">·</span>{' '}
-                      {REGION_LABEL}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-col lg:items-end gap-0.5 border-t border-[#e2e8f0] pt-3 lg:border-t-0 lg:pt-0">
-                  <div className="text-xs font-medium text-[#064e3b] whitespace-nowrap">
-                    {SYSTEM_STATUS_LABEL}
-                  </div>
-                  <div
-                    className="font-mono text-xs text-[#64748b] tabular-nums whitespace-nowrap"
-                    aria-label="Current date and time"
-                  >
-                    {formatDynamicDateTime(currentTime)}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </header>
-        );
-      }
-
-      function OverviewMetrics({
-        monitoredPlots,
-        averageMoisture,
-        weather,
-        attentionCount,
-        irrigateCount,
-        reviewCount,
-      }) {
-        const attentionBreakdown =
-          attentionCount === 0
-            ? 'All plots on WAIT status'
-            : [
-                irrigateCount > 0 ? `${irrigateCount} irrigate` : null,
-                reviewCount > 0 ? `${reviewCount} review` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ');
-
-        return (
-          <section
-            aria-label="Overview metrics"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
-          >
-            <div className="rounded-xl border border-[#e2e8f0] bg-white p-4">
-              <p className="text-xs font-medium text-[#64748b]">Monitored Plots</p>
-              <p className="mt-1.5 font-display text-2xl sm:text-[28px] font-bold text-[#0f172a] tabular-nums leading-tight">
-                {monitoredPlots} Plots
-              </p>
-              <p className="mt-1 text-xs text-[#64748b]">
-                North Plot · South Plot (Table Grapes)
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-[#e2e8f0] bg-white p-4">
-              <p className="text-xs font-medium text-[#64748b]">Average Soil Moisture</p>
-              <p className="mt-1.5 font-display text-2xl sm:text-[28px] font-bold text-[#0f172a] tabular-nums leading-tight">
-                {averageMoisture.toFixed(1).replace(/\.0$/, '')}%
-              </p>
-              <p className="mt-1 text-xs text-[#64748b]">
-                Computed from simulated readings
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-[#e2e8f0] bg-white p-4">
-              <p className="text-xs font-medium text-[#64748b]">
-                Local Weather · {weather.location}
-              </p>
-              <p className="mt-1.5 font-display text-2xl sm:text-[28px] font-bold text-[#0f172a] tabular-nums leading-tight">
-                {weather.temperatureC}°C
-              </p>
-              <p className="mt-1 text-xs text-[#64748b]">
-                {weather.conditions} · Simulated
-              </p>
-            </div>
-
-            <div
-              className={`rounded-xl border p-4 transition-colors ${
-                attentionCount > 0
-                  ? reviewCount > 0
-                    ? 'border-amber-200 bg-amber-50/40'
-                    : 'border-emerald-200 bg-emerald-50/40'
-                  : 'border-[#e2e8f0] bg-white'
-              }`}
-            >
-              <p className="text-xs font-medium text-[#64748b]">Plots Requiring Attention</p>
-              <p
-                className={`mt-1.5 font-display text-2xl sm:text-[28px] font-bold tabular-nums leading-tight ${
-                  attentionCount > 0
-                    ? reviewCount > 0
-                      ? 'text-amber-900'
-                      : 'text-[#064e3b]'
-                    : 'text-[#0f172a]'
-                }`}
-              >
-                {attentionCount} {attentionCount === 1 ? 'Plot' : 'Plots'}
-              </p>
-              <p className="mt-1.5 text-xs text-[#64748b]">{attentionBreakdown}</p>
-            </div>
-          </section>
-        );
-      }
-
       function MoistureGauge({ moisture, threshold, status, plotName }) {
         const clampedMoisture = Math.max(0, Math.min(100, moisture));
         const clampedThreshold = Math.max(0, Math.min(100, threshold));
@@ -557,33 +502,28 @@
         const cy = 112;
         const r = 84;
         const strokeWidth = 14;
-
         const pctToPoint = (pct, radius) => {
           const angle = Math.PI - (pct / 100) * Math.PI;
-          return {
-            x: cx + radius * Math.cos(angle),
-            y: cy - radius * Math.sin(angle),
-          };
+          return { x: cx + radius * Math.cos(angle), y: cy - radius * Math.sin(angle) };
         };
-
         const arcLength = Math.PI * r;
         const dashOffset = arcLength * (1 - clampedMoisture / 100);
-        const thresholdInner = pctToPoint(clampedThreshold, r - strokeWidth / 2 - 4);
-        const thresholdOuter = pctToPoint(clampedThreshold, r + strokeWidth / 2 + 6);
-        const thresholdLabelPt = pctToPoint(clampedThreshold, r + strokeWidth / 2 + 18);
-        const lowFaultA = pctToPoint(5, r - strokeWidth / 2);
-        const lowFaultB = pctToPoint(5, r + strokeWidth / 2);
-        const highFaultA = pctToPoint(95, r - strokeWidth / 2);
-        const highFaultB = pctToPoint(95, r + strokeWidth / 2);
-        const palette = getStatusPalette(status);
+        const tIn = pctToPoint(clampedThreshold, r - strokeWidth / 2 - 4);
+        const tOut = pctToPoint(clampedThreshold, r + strokeWidth / 2 + 6);
+        const tLbl = pctToPoint(clampedThreshold, r + strokeWidth / 2 + 18);
+        const loA = pctToPoint(5, r - strokeWidth / 2);
+        const loB = pctToPoint(5, r + strokeWidth / 2);
+        const hiA = pctToPoint(95, r - strokeWidth / 2);
+        const hiB = pctToPoint(95, r + strokeWidth / 2);
+        const palette = getStatusStyles(status);
 
         return (
           <div className="flex flex-col items-center">
             <svg
               viewBox="0 0 240 138"
-              className="w-full max-w-[248px] overflow-visible"
+              className="w-full max-w-[244px] overflow-visible"
               role="img"
-              aria-label={`${plotName} soil moisture gauge at ${clampedMoisture} percent, baseline threshold ${clampedThreshold} percent`}
+              aria-label={`${plotName} moisture gauge at ${clampedMoisture} percent`}
             >
               <path
                 d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
@@ -592,24 +532,8 @@
                 strokeWidth={strokeWidth}
                 strokeLinecap="round"
               />
-              <line
-                x1={lowFaultA.x}
-                y1={lowFaultA.y}
-                x2={lowFaultB.x}
-                y2={lowFaultB.y}
-                stroke="#d97706"
-                strokeWidth="1.5"
-                strokeOpacity="0.6"
-              />
-              <line
-                x1={highFaultA.x}
-                y1={highFaultA.y}
-                x2={highFaultB.x}
-                y2={highFaultB.y}
-                stroke="#d97706"
-                strokeWidth="1.5"
-                strokeOpacity="0.6"
-              />
+              <line x1={loA.x} y1={loA.y} x2={loB.x} y2={loB.y} stroke="#d97706" strokeWidth="1.5" strokeOpacity="0.6" />
+              <line x1={hiA.x} y1={hiA.y} x2={hiB.x} y2={hiB.y} stroke="#d97706" strokeWidth="1.5" strokeOpacity="0.6" />
               <path
                 d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
                 fill="none"
@@ -618,26 +542,13 @@
                 strokeLinecap="round"
                 strokeDasharray={arcLength}
                 strokeDashoffset={dashOffset}
-                style={{
-                  transition:
-                    'stroke-dashoffset 180ms cubic-bezier(0.16, 1, 0.3, 1), stroke 180ms ease',
-                }}
+                style={{ transition: 'stroke-dashoffset 180ms ease, stroke 180ms ease' }}
               />
-              <line
-                x1={thresholdInner.x}
-                y1={thresholdInner.y}
-                x2={thresholdOuter.x}
-                y2={thresholdOuter.y}
-                stroke="#0f172a"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-              />
+              <line x1={tIn.x} y1={tIn.y} x2={tOut.x} y2={tOut.y} stroke="#0f172a" strokeWidth="2.5" strokeLinecap="round" />
               <text
-                x={thresholdLabelPt.x}
-                y={thresholdLabelPt.y}
-                textAnchor={
-                  clampedThreshold < 25 ? 'end' : clampedThreshold > 75 ? 'start' : 'middle'
-                }
+                x={tLbl.x}
+                y={tLbl.y}
+                textAnchor={clampedThreshold < 25 ? 'end' : clampedThreshold > 75 ? 'start' : 'middle'}
                 dominantBaseline="central"
                 fill="#0f172a"
                 fontSize="10.5"
@@ -658,173 +569,84 @@
               >
                 {clampedMoisture}%
               </text>
-              <text
-                x={cx}
-                y={cy + 3}
-                textAnchor="middle"
-                fill="#64748b"
-                fontSize="11"
-                fontWeight="500"
-                fontFamily="DM Sans, sans-serif"
-              >
+              <text x={cx} y={cy + 3} textAnchor="middle" fill="#64748b" fontSize="11" fontWeight="500" fontFamily="DM Sans, sans-serif">
                 Soil moisture
               </text>
-              <text x={cx - r} y={cy + 20} textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="IBM Plex Mono, monospace">
-                0%
-              </text>
-              <text x={cx + r} y={cy + 20} textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="IBM Plex Mono, monospace">
-                100%
-              </text>
+              <text x={cx - r} y={cy + 20} textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="IBM Plex Mono, monospace">0%</text>
+              <text x={cx + r} y={cy + 20} textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="IBM Plex Mono, monospace">100%</text>
             </svg>
-            <div className="mt-1 flex items-center gap-4 text-[11px] text-[#64748b]">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="inline-block h-2.5 w-0.5 bg-[#0f172a]" aria-hidden="true" />
-                Baseline threshold ({clampedThreshold}%)
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="inline-block h-2.5 w-0.5 bg-amber-600/80" aria-hidden="true" />
-                Fault limits (≤5% / ≥95%)
-              </span>
+            <div className="mt-1 flex items-center gap-3 text-[11px] text-[#64748b]">
+              <span>Threshold ({clampedThreshold}%)</span>
+              <span>·</span>
+              <span>Fault limits (≤5% / ≥95%)</span>
             </div>
           </div>
         );
       }
 
       function MoistureHistoryChart({ history, currentMoisture, threshold, plotName }) {
-        const [hoveredIndex, setHoveredIndex] = useState(null);
-        const series = history.map((point, idx) =>
-          idx === history.length - 1
-            ? { ...point, day: 'Today', moisture: currentMoisture }
-            : point
+        const [hovered, setHovered] = useState(null);
+        const series = history.map((pt, i) =>
+          i === history.length - 1 ? { ...pt, day: 'Today', moisture: currentMoisture } : pt
         );
-
         const width = 420;
-        const height = 136;
+        const height = 132;
         const padLeft = 34;
         const padRight = 14;
-        const padTop = 14;
-        const padBottom = 26;
+        const padTop = 12;
+        const padBottom = 24;
         const plotW = width - padLeft - padRight;
         const plotH = height - padTop - padBottom;
-
-        const getX = (idx) =>
-          padLeft + (series.length <= 1 ? 0 : (idx / (series.length - 1)) * plotW);
-        const getY = (val) => {
-          const clamped = Math.max(0, Math.min(100, val));
-          return padTop + plotH - (clamped / 100) * plotH;
-        };
-
-        const linePoints = series.map(
-          (pt, i) => `${getX(i).toFixed(1)},${getY(pt.moisture).toFixed(1)}`
-        );
-        const linePath = `M ${linePoints.join(' L ')}`;
-        const areaPath = `${linePath} L ${getX(series.length - 1).toFixed(1)},${(
-          padTop + plotH
-        ).toFixed(1)} L ${getX(0).toFixed(1)},${(padTop + plotH).toFixed(1)} Z`;
+        const getX = (i) => padLeft + (series.length <= 1 ? 0 : (i / (series.length - 1)) * plotW);
+        const getY = (v) => padTop + plotH - (Math.max(0, Math.min(100, v)) / 100) * plotH;
+        const linePath = `M ${series.map((p, i) => `${getX(i).toFixed(1)},${getY(p.moisture).toFixed(1)}`).join(' L ')}`;
+        const areaPath = `${linePath} L ${getX(series.length - 1).toFixed(1)},${(padTop + plotH).toFixed(1)} L ${getX(0).toFixed(1)},${(padTop + plotH).toFixed(1)} Z`;
         const thresholdY = getY(threshold);
-        const gridLevels = [0, 25, 50, 75, 100];
-        const activePoint = hoveredIndex !== null ? series[hoveredIndex] : null;
+        const activePt = hovered !== null ? series[hovered] : null;
 
         return (
           <div className="w-full">
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <span className="text-xs font-medium text-[#0f172a]">
-                7-Day Moisture History
-              </span>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <span className="text-xs font-medium text-[#0f172a]">7-Day Moisture History</span>
               <span className="text-[11px] text-[#64748b]">
-                {activePoint ? (
+                {activePt ? (
                   <span className="font-mono font-medium text-[#064e3b] tabular-nums">
-                    {activePoint.day}: {activePoint.moisture}% (simulated)
+                    {activePt.day}: {activePt.moisture}% (simulated)
                   </span>
                 ) : (
                   'Simulated historical series'
                 )}
               </span>
             </div>
-
             <svg
               viewBox={`0 0 ${width} ${height}`}
               className="w-full h-auto block"
               role="img"
-              aria-label={`${plotName} seven-day simulated soil moisture history chart`}
-              onMouseLeave={() => setHoveredIndex(null)}
+              aria-label={`${plotName} 7-day simulated soil moisture history`}
+              onMouseLeave={() => setHovered(null)}
             >
-              {gridLevels.map((level) => {
-                const y = getY(level);
-                return (
-                  <g key={level}>
-                    <line x1={padLeft} y1={y} x2={width - padRight} y2={y} stroke="#e2e8f0" strokeWidth="1" />
-                    <text
-                      x={padLeft - 6}
-                      y={y}
-                      textAnchor="end"
-                      dominantBaseline="central"
-                      fill="#94a3b8"
-                      fontSize="9.5"
-                      fontFamily="IBM Plex Mono, monospace"
-                    >
-                      {level}%
-                    </text>
-                  </g>
-                );
-              })}
-
-              <line
-                x1={padLeft}
-                y1={thresholdY}
-                x2={width - padRight}
-                y2={thresholdY}
-                stroke="#064e3b"
-                strokeWidth="1.25"
-                strokeDasharray="4 3"
-                strokeOpacity="0.7"
-              />
-
+              {[0, 25, 50, 75, 100].map((lvl) => (
+                <g key={lvl}>
+                  <line x1={padLeft} y1={getY(lvl)} x2={width - padRight} y2={getY(lvl)} stroke="#e2e8f0" strokeWidth="1" />
+                  <text x={padLeft - 6} y={getY(lvl)} textAnchor="end" dominantBaseline="central" fill="#94a3b8" fontSize="9.5" fontFamily="IBM Plex Mono, monospace">
+                    {lvl}%
+                  </text>
+                </g>
+              ))}
+              <line x1={padLeft} y1={thresholdY} x2={width - padRight} y2={thresholdY} stroke="#064e3b" strokeWidth="1.25" strokeDasharray="4 3" strokeOpacity="0.7" />
               <path d={areaPath} fill="#10b981" fillOpacity="0.1" />
-              <path
-                d={linePath}
-                fill="none"
-                stroke="#064e3b"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-
+              <path d={linePath} fill="none" stroke="#064e3b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
               {series.map((pt, i) => {
                 const x = getX(i);
                 const y = getY(pt.moisture);
                 const isToday = i === series.length - 1;
-                const isHovered = hoveredIndex === i;
                 return (
                   <g key={pt.day}>
-                    <circle
-                      cx={x}
-                      cy={y}
-                      r={isHovered ? 4.5 : isToday ? 3.8 : 2.8}
-                      fill={isToday ? '#10b981' : '#ffffff'}
-                      stroke="#064e3b"
-                      strokeWidth="1.75"
-                    />
-                    <text
-                      x={x}
-                      y={height - 8}
-                      textAnchor="middle"
-                      fill={isToday || isHovered ? '#0f172a' : '#64748b'}
-                      fontSize="9.5"
-                      fontWeight={isToday ? '600' : '400'}
-                      fontFamily="DM Sans, sans-serif"
-                    >
+                    <circle cx={x} cy={y} r={hovered === i ? 4.5 : isToday ? 3.8 : 2.8} fill={isToday ? '#10b981' : '#ffffff'} stroke="#064e3b" strokeWidth="1.75" />
+                    <text x={x} y={height - 7} textAnchor="middle" fill={isToday || hovered === i ? '#0f172a' : '#64748b'} fontSize="9.5" fontWeight={isToday ? '600' : '400'} fontFamily="DM Sans, sans-serif">
                       {pt.day}
                     </text>
-                    <rect
-                      x={x - plotW / (series.length * 2)}
-                      y={padTop}
-                      width={plotW / series.length}
-                      height={plotH + 22}
-                      fill="transparent"
-                      onMouseEnter={() => setHoveredIndex(i)}
-                      className="cursor-crosshair"
-                    />
+                    <rect x={x - plotW / (series.length * 2)} y={padTop} width={plotW / series.length} height={plotH + 20} fill="transparent" onMouseEnter={() => setHovered(i)} className="cursor-crosshair" />
                   </g>
                 );
               })}
@@ -833,1020 +655,1378 @@
         );
       }
 
-      function RecommendationExplanation({ recommendation, approval }) {
-        const palette = getStatusPalette(recommendation.status);
+      /* =========================================================================
+       * 4. FEATURE COMPONENTS
+       * ========================================================================= */
+      function ArvumLogo() {
         return (
-          <div className={`rounded-lg border p-3.5 ${palette.bg} ${palette.border}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className={`inline-block h-2 w-2 rounded-full ${palette.dot}`} aria-hidden="true" />
-                <span className={`font-display text-xs font-bold tracking-wide ${palette.text}`}>
-                  {palette.label}
-                </span>
-              </div>
-              <span className="text-[11px] font-medium text-[#64748b]">
-                {recommendation.ruleLabel}
-              </span>
-            </div>
-
-            <p className="mt-2 text-sm text-[#0f172a] leading-relaxed">
-              {recommendation.explanation}
-            </p>
-
-            {approval.status === 'AUTHORISED' && recommendation.status === 'IRRIGATE' && (
-              <div className="mt-3 border-t border-emerald-200/80 pt-2.5">
-                <p className="text-xs font-semibold text-[#064e3b]">
-                  Farmer Authorised · Signal Ready
-                </p>
-                <p className="mt-0.5 text-[11px] text-[#064e3b]/80">
-                  Demonstration only — no physical irrigation hardware is connected.
-                  {approval.updatedAt ? ` Recorded at ${approval.updatedAt}.` : ''}
-                </p>
-              </div>
-            )}
-
-            {approval.status === 'DISMISSED' && recommendation.status === 'IRRIGATE' && (
-              <div className="mt-3 border-t border-slate-200 pt-2.5">
-                <p className="text-xs font-semibold text-[#0f172a]">
-                  Recommendation Dismissed
-                </p>
-                <p className="mt-0.5 text-[11px] text-[#64748b]">
-                  Farmer opted not to authorise irrigation under current conditions.
-                  {approval.updatedAt ? ` Recorded at ${approval.updatedAt}.` : ''}
-                </p>
-              </div>
-            )}
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#064e3b] text-white" aria-hidden="true">
+            <svg viewBox="0 0 28 28" className="h-6 w-6" fill="none">
+              <path
+                d="M14 4C14 4 7 11.4 7 16.5C7 20.366 10.134 23.5 14 23.5C17.866 23.5 21 20.366 21 16.5C21 11.4 14 4 14 4Z"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path d="M14 11V20.5" stroke="#10b981" strokeWidth="1.8" strokeLinecap="round" />
+              <path d="M14 14.5L17.5 12" stroke="#10b981" strokeWidth="1.6" strokeLinecap="round" />
+              <path d="M14 17.2L10.5 14.7" stroke="#10b981" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
           </div>
         );
       }
 
-      function PlotCard({
-        plot,
-        effectiveMoisture,
-        threshold,
-        lastUpdated,
-        recommendation,
-        faultState,
-        approval,
-        onThresholdChange,
-        onOpenReview,
-        onClearFault,
-      }) {
-        const isSensorAnomaly = recommendation.status === 'REVIEW';
-        const canAuthorise = recommendation.status === 'IRRIGATE';
-        const sensorIntegrityLabel = faultState.active
-          ? 'Fault (Simulated Anomaly)'
-          : isSensorAnomaly
-          ? 'Fault (Out-of-range Reading)'
-          : 'Simulated · Nominal';
+      function FarmOnboarding({ onComplete }) {
+        const [name, setName] = useState('');
+        const [country, setCountry] = useState('India');
+        const [stateName, setStateName] = useState('Maharashtra');
+        const [district, setDistrict] = useState('Nashik');
+        const [village, setVillage] = useState('');
+        const [coordinates, setCoordinates] = useState('');
+        const [areaValue, setAreaValue] = useState('4.5');
+        const [areaUnit, setAreaUnit] = useState('Hectares');
+        const [error, setError] = useState('');
+
+        const handleSubmit = (e) => {
+          e.preventDefault();
+          const parsedArea = parseFloat(areaValue);
+          if (!name.trim()) { setError('Please enter a farm name.'); return; }
+          if (!village.trim()) { setError('Please enter your village or locality.'); return; }
+          if (Number.isNaN(parsedArea) || parsedArea <= 0) { setError('Please enter a valid positive land area.'); return; }
+          setError('');
+          onComplete(
+            {
+              name: name.trim(),
+              country: country.trim() || 'India',
+              state: stateName.trim() || 'Maharashtra',
+              district: district.trim() || 'Nashik',
+              village: village.trim(),
+              coordinates: coordinates.trim(),
+              totalAreaValue: Math.round(parsedArea * 100) / 100,
+              totalAreaUnit: areaUnit,
+              updatedAt: new Date().toLocaleString('en-IN'),
+            },
+            true
+          );
+        };
 
         return (
-          <article
-            className="flex flex-col rounded-xl border border-[#e2e8f0] bg-white p-5 sm:p-6"
-            aria-labelledby={`plot-title-${plot.id}`}
-          >
-            <div className="flex flex-wrap items-start justify-between gap-2 pb-4 border-b border-[#e2e8f0]">
-              <div>
-                <p className="text-xs font-medium text-[#64748b]">
-                  <span>{plot.code}</span>
-                  <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-                  <span>{plot.areaLabel}</span>
-                </p>
-                <h2 id={`plot-title-${plot.id}`} className="mt-1 font-display text-xl font-bold text-[#0f172a]">
-                  {plot.name}
-                </h2>
-                <p className="mt-0.5 text-sm text-[#64748b]">
-                  <span>{plot.crop}</span>
-                  <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-                  <span>{plot.growthStage}</span>
-                </p>
-              </div>
-
-              <div className="text-left sm:text-right">
-                <p className="text-[11px] text-[#64748b]">Last reading</p>
-                <p className="font-mono text-xs font-medium text-[#0f172a] tabular-nums">
-                  {lastUpdated}
-                </p>
-                <p
-                  className={`mt-1 text-[11px] font-medium ${
-                    faultState.active || isSensorAnomaly ? 'text-amber-700' : 'text-[#064e3b]'
-                  }`}
-                >
-                  {sensorIntegrityLabel}
-                </p>
-              </div>
-            </div>
-
-            {(faultState.active || isSensorAnomaly) && (
-              <div
-                role="alert"
-                className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5"
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-amber-900">
-                    Sensor Integrity Warning
-                  </p>
-                  <p className="text-xs text-amber-800 mt-0.5">
-                    {faultState.active
-                      ? `Fault injection active (${effectiveMoisture}% reading). Irrigation approval is locked until reset.`
-                      : `Reading (${effectiveMoisture}%) falls inside sensor fault limits (≤5% or ≥95%). Approval is locked.`}
+          <div className="min-h-screen bg-[#f8fafc] flex flex-col justify-center px-4 py-10">
+            <div className="mx-auto w-full max-w-2xl">
+              <div className="flex items-center gap-3 mb-6">
+                <ArvumLogo />
+                <div>
+                  <h1 className="font-display text-2xl font-bold tracking-tight text-[#0f172a] leading-tight flex items-baseline gap-1.5">
+                    <span>ARVUM</span>
+                    <span className="text-lg font-semibold text-[#064e3b] tracking-normal">2.0</span>
+                  </h1>
+                  <p className="text-xs text-[#64748b]">
+                    Smarter irrigation. Stronger harvests. · Prototype Demonstration
                   </p>
                 </div>
-                {faultState.active && (
-                  <button
-                    type="button"
-                    onClick={onClearFault}
-                    className="rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition-colors whitespace-nowrap shrink-0"
-                  >
-                    Reset Fault
-                  </button>
-                )}
               </div>
-            )}
 
-            <div className="py-5">
-              <MoistureGauge
-                moisture={effectiveMoisture}
-                threshold={threshold}
-                status={recommendation.status}
-                plotName={plot.name}
-              />
-            </div>
-
-            <div className="border-t border-[#e2e8f0] pt-4 pb-4">
-              <div className="flex items-center justify-between gap-3 mb-2">
-                <label htmlFor={`threshold-${plot.id}`} className="text-xs font-medium text-[#0f172a]">
-                  Demonstration Baseline Threshold
-                </label>
-                <span className="font-mono text-xs font-semibold text-[#064e3b] tabular-nums">
-                  {threshold}%
-                </span>
-              </div>
-              <input
-                id={`threshold-${plot.id}`}
-                type="range"
-                min={15}
-                max={60}
-                step={1}
-                value={threshold}
-                onChange={(e) => onThresholdChange(Number(e.target.value))}
-                className="arvum-slider"
-                aria-label={`${plot.name} demonstration baseline threshold percentage`}
-              />
-              <p className="mt-1.5 text-[11px] text-[#64748b]">
-                Configurable baseline only — not a scientifically validated universal crop requirement.
-              </p>
-            </div>
-
-            <div className="mb-4">
-              <RecommendationExplanation recommendation={recommendation} approval={approval} />
-            </div>
-
-            <div className="mb-5">
-              {canAuthorise ? (
-                <button
-                  type="button"
-                  onClick={onOpenReview}
-                  className="w-full rounded-lg bg-[#064e3b] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#053f30] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#10b981]"
-                >
-                  {approval.status === 'AUTHORISED'
-                    ? 'Update Farmer Decision'
-                    : approval.status === 'DISMISSED'
-                    ? 'Review & Authorise Again'
-                    : 'Review & Authorise'}
-                </button>
-              ) : (
-                <div className="flex items-center justify-between rounded-lg bg-[#f1f5f9] px-3.5 py-2.5 text-xs text-[#64748b]">
-                  <span>
-                    {recommendation.status === 'REVIEW'
-                      ? 'Irrigation authorisation disabled during REVIEW status'
-                      : 'No irrigation action requested while status is WAIT'}
-                  </span>
+              <div className="rounded-xl border border-[#e2e8f0] bg-white p-6 sm:p-8">
+                <div className="pb-5 border-b border-[#e2e8f0]">
+                  <h2 className="font-display text-xl font-bold text-[#0f172a]">Register your farm profile</h2>
+                  <p className="mt-1 text-sm text-[#64748b]">
+                    Your farm profile, fields, and advisory history are persisted locally in your browser via <span className="font-mono text-xs">localStorage</span>.
+                  </p>
                 </div>
-              )}
-            </div>
 
-            <div className="mt-auto border-t border-[#e2e8f0] pt-4">
-              <MoistureHistoryChart
-                history={plot.history}
-                currentMoisture={effectiveMoisture}
-                threshold={threshold}
-                plotName={plot.name}
-              />
-            </div>
-          </article>
-        );
-      }
+                <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+                  {error && (
+                    <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+                      {error}
+                    </div>
+                  )}
 
-      function WeatherPanel({ weather }) {
-        return (
-          <section
-            aria-labelledby="weather-panel-title"
-            className="rounded-xl border border-[#e2e8f0] bg-white p-5 sm:p-6"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-2 pb-4 border-b border-[#e2e8f0]">
-              <div>
-                <h2 id="weather-panel-title" className="font-display text-lg font-bold text-[#0f172a]">
-                  Local Weather Conditions
-                </h2>
-                <p className="mt-1 text-xs font-medium text-[#064e3b]">
-                  {weather.sourceLabel}
-                </p>
-              </div>
-              <div
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#f1f5f9] text-[#064e3b]"
-                aria-hidden="true"
-              >
-                {weather.rainfallForecastMm >= 5 ? (
-                  <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M16 13a4 4 0 0 0-7.7-1.4A3 3 0 0 0 6 17h10a3 3 0 0 0 0-6z" />
-                    <path d="M8 20l1-2M12 20l1-2M16 20l1-2" stroke="#2563eb" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="10" cy="10" r="3.5" />
-                    <path d="M10 3v1.5M10 15.5V17M3 10h1.5M15.5 10H17M5 5l1.1 1.1M13.9 13.9L15 15" />
-                    <path d="M13 18h6a2.5 2.5 0 0 0 .4-4.96 3.5 3.5 0 0 0-6.64 1.16A2 2 0 0 0 13 18z" fill="#f1f5f9" />
-                  </svg>
-                )}
-              </div>
-            </div>
+                  <div>
+                    <label htmlFor="onb-name" className="block text-xs font-semibold text-[#0f172a] mb-1">Farm Name *</label>
+                    <input id="onb-name" type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g., Patil Heritage Vineyards" className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-[#0f172a]" />
+                  </div>
 
-            <dl className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-4">
-              <div className="flex flex-col justify-between">
-                <dt className="text-xs text-[#64748b] whitespace-nowrap">Temperature</dt>
-                <dd className="mt-1 font-mono text-xl font-semibold text-[#0f172a] tabular-nums">
-                  {weather.temperatureC}°C
-                </dd>
-              </div>
-              <div className="flex flex-col justify-between">
-                <dt className="text-xs text-[#64748b] whitespace-nowrap">Relative Humidity</dt>
-                <dd className="mt-1 font-mono text-xl font-semibold text-[#0f172a] tabular-nums">
-                  {weather.humidityPct}%
-                </dd>
-              </div>
-              <div className="flex flex-col justify-between">
-                <dt className="text-xs text-[#64748b] whitespace-nowrap">Rain (24h)</dt>
-                <dd
-                  className={`mt-1 font-mono text-xl font-semibold tabular-nums whitespace-nowrap ${
-                    weather.rainfallForecastMm >= 5 ? 'text-blue-700' : 'text-[#0f172a]'
-                  }`}
-                >
-                  {weather.rainfallForecastMm} mm
-                </dd>
-              </div>
-              <div className="flex flex-col justify-between">
-                <dt className="text-xs text-[#64748b] whitespace-nowrap">Wind Speed</dt>
-                <dd className="mt-1 font-mono text-xl font-semibold text-[#0f172a] tabular-nums whitespace-nowrap">
-                  {weather.windSpeedKmh} km/h
-                </dd>
-              </div>
-            </dl>
-
-            <div className="mt-4 pt-3.5 border-t border-[#e2e8f0] flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-[#0f172a]">
-                Conditions: <strong className="font-semibold">{weather.conditions}</strong>
-              </span>
-              <span className="text-[#64748b]">
-                No live weather API connected · Synced with Demo Controls
-              </span>
-            </div>
-          </section>
-        );
-      }
-
-      function DemoControls({
-        expanded,
-        onToggleExpanded,
-        plotAMoisture,
-        plotBMoisture,
-        rainfallForecast,
-        plotAFault,
-        plotBFault,
-        onPlotAMoistureChange,
-        onPlotBMoistureChange,
-        onRainfallChange,
-        onSimulateFault,
-        onClearFault,
-        onResetAll,
-      }) {
-        const [faultTargetPlot, setFaultTargetPlot] = useState('plot-a');
-        const [faultAnomalyType, setFaultAnomalyType] = useState('LOW_ANOMALY');
-        const activeTargetFault = faultTargetPlot === 'plot-a' ? plotAFault : plotBFault;
-        const anyFaultActive = plotAFault.active || plotBFault.active;
-
-        return (
-          <section
-            aria-labelledby="demo-controls-heading"
-            className="rounded-xl border border-[#e2e8f0] bg-white"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 sm:px-6">
-              <div>
-                <h2 id="demo-controls-heading" className="font-display text-base font-bold text-[#0f172a]">
-                  Interactive Demo Controls
-                </h2>
-                <p className="mt-0.5 text-xs text-[#64748b]">
-                  Adjust simulated soil moisture, rainfall forecast, or inject sensor faults to inspect rule evaluation.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={onResetAll}
-                  className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-3 py-1.5 text-xs font-semibold text-[#0f172a] hover:bg-[#f1f5f9] transition-colors whitespace-nowrap"
-                >
-                  Reset Demonstration
-                </button>
-                <button
-                  type="button"
-                  onClick={onToggleExpanded}
-                  aria-expanded={expanded}
-                  aria-controls="demo-controls-body"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#064e3b] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#053f30] transition-colors whitespace-nowrap"
-                >
-                  <span>{expanded ? 'Hide Controls' : 'Expand Controls'}</span>
-                  <svg
-                    viewBox="0 0 20 20"
-                    className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                      expanded ? 'rotate-180' : ''
-                    }`}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M5 7.5L10 12.5L15 7.5" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-
-            {expanded && (
-              <div
-                id="demo-controls-body"
-                className="border-t border-[#e2e8f0] px-5 py-5 sm:px-6 bg-[#f8fafc]/60 rounded-b-xl"
-              >
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                  <div className="space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                     <div>
-                      <h3 className="text-xs font-semibold text-[#0f172a]">
-                        Simulated Soil Moisture Sliders
-                      </h3>
-                      <p className="text-[11px] text-[#64748b] mt-0.5">
-                        Adjusts normal sensor readings independently of fault injection.
-                      </p>
+                      <label htmlFor="onb-country" className="block text-xs font-semibold text-[#0f172a] mb-1">Country</label>
+                      <input id="onb-country" type="text" value={country} onChange={(e) => setCountry(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-[#0f172a]" />
                     </div>
                     <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label htmlFor="slider-plot-a" className="text-xs font-medium text-[#0f172a]">
-                          Plot A · North Plot
-                        </label>
-                        <span className="font-mono text-xs font-semibold text-[#064e3b] tabular-nums">
-                          {plotAMoisture}%{plotAFault.active ? ' (overridden)' : ''}
-                        </span>
-                      </div>
-                      <input
-                        id="slider-plot-a"
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={1}
-                        value={plotAMoisture}
-                        disabled={plotAFault.active}
-                        onChange={(e) => onPlotAMoistureChange(Number(e.target.value))}
-                        className="arvum-slider"
-                      />
-                      <div className="mt-1 flex justify-between text-[10px] font-mono text-[#64748b]">
-                        <span>0%</span><span>50%</span><span>100%</span>
-                      </div>
+                      <label htmlFor="onb-state" className="block text-xs font-semibold text-[#0f172a] mb-1">State</label>
+                      <input id="onb-state" type="text" value={stateName} onChange={(e) => setStateName(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-[#0f172a]" />
                     </div>
-
                     <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label htmlFor="slider-plot-b" className="text-xs font-medium text-[#0f172a]">
-                          Plot B · South Plot
-                        </label>
-                        <span className="font-mono text-xs font-semibold text-[#064e3b] tabular-nums">
-                          {plotBMoisture}%{plotBFault.active ? ' (overridden)' : ''}
-                        </span>
-                      </div>
-                      <input
-                        id="slider-plot-b"
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={1}
-                        value={plotBMoisture}
-                        disabled={plotBFault.active}
-                        onChange={(e) => onPlotBMoistureChange(Number(e.target.value))}
-                        className="arvum-slider"
-                      />
-                      <div className="mt-1 flex justify-between text-[10px] font-mono text-[#64748b]">
-                        <span>0%</span><span>50%</span><span>100%</span>
-                      </div>
+                      <label htmlFor="onb-district" className="block text-xs font-semibold text-[#0f172a] mb-1">District</label>
+                      <input id="onb-district" type="text" value={district} onChange={(e) => setDistrict(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-[#0f172a]" />
                     </div>
                   </div>
 
-                  <div className="lg:border-l lg:border-[#e2e8f0] lg:pl-6 space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
-                      <h3 className="text-xs font-semibold text-[#0f172a]">
-                        Rainfall Forecast (Next 24 Hours)
-                      </h3>
-                      <p className="text-[11px] text-[#64748b] mt-0.5">
-                        Synchronises with the Weather Panel and Rule 2 (≥ 5 mm triggers WAIT on both plots).
-                      </p>
+                      <label htmlFor="onb-village" className="block text-xs font-semibold text-[#0f172a] mb-1">Village / Locality *</label>
+                      <input id="onb-village" type="text" value={village} onChange={(e) => setVillage(e.target.value)} placeholder="e.g., Niphad / Dindori" className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-[#0f172a]" />
                     </div>
-                    <div className="grid grid-cols-3 gap-2" role="group" aria-label="Rainfall forecast selector">
-                      {RAINFALL_OPTIONS.map((option) => {
-                        const selected = rainfallForecast === option;
-                        return (
-                          <button
-                            key={option}
-                            type="button"
-                            onClick={() => onRainfallChange(option)}
-                            aria-pressed={selected}
-                            className={`rounded-lg border px-3 py-2.5 text-center font-mono text-xs font-semibold tabular-nums transition-colors ${
-                              selected
-                                ? 'border-[#064e3b] bg-[#064e3b] text-white'
-                                : 'border-[#e2e8f0] bg-white text-[#0f172a] hover:bg-[#f1f5f9]'
-                            }`}
-                          >
-                            {option} mm
-                          </button>
-                        );
-                      })}
+                    <div>
+                      <label htmlFor="onb-coords" className="block text-xs font-semibold text-[#0f172a] mb-1">GPS / Coordinates (optional)</label>
+                      <input id="onb-coords" type="text" value={coordinates} onChange={(e) => setCoordinates(e.target.value)} placeholder="e.g., 20.0757° N, 74.1112° E" className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 font-mono text-xs text-[#0f172a]" />
                     </div>
-                    <p className="text-[11px] text-[#64748b] leading-relaxed">
-                      At <strong className="font-semibold text-[#0f172a]">0 mm</strong> and <strong className="font-semibold text-[#0f172a]">2 mm</strong>, recommendations depend on soil moisture against each plot’s baseline threshold. At <strong className="font-semibold text-[#0f172a]">10 mm</strong>, Rule 2 advises WAIT unless a sensor fault is active.
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
+                    <div className="col-span-1 sm:col-span-2">
+                      <label htmlFor="onb-area" className="block text-xs font-semibold text-[#0f172a] mb-1">Total Land Area *</label>
+                      <input id="onb-area" type="number" step="0.1" min="0.1" value={areaValue} onChange={(e) => setAreaValue(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 font-mono text-sm tabular-nums text-[#0f172a]" />
+                    </div>
+                    <div>
+                      <label htmlFor="onb-unit" className="block text-xs font-semibold text-[#0f172a] mb-1">Unit</label>
+                      <select id="onb-unit" value={areaUnit} onChange={(e) => setAreaUnit(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-[#0f172a]">
+                        {AREA_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="pt-4 border-t border-[#e2e8f0] flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <button type="button" onClick={() => onComplete(createSampleFarm(), true)} className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-4 py-2.5 text-xs font-semibold text-[#0f172a] hover:bg-[#f1f5f9]">
+                      Load Nashik Demo Farm
+                    </button>
+                    <button type="submit" className="rounded-lg bg-[#064e3b] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#053f30]">
+                      Create Farm & Open Dashboard
+                    </button>
+                  </div>
+                </form>
+              </div>
+              <p className="mt-4 text-center text-xs text-[#64748b]">
+                Farmer-controlled decision support prototype · Internet access required to load CDN dependencies.
+              </p>
+            </div>
+          </div>
+        );
+      }
+
+      function TopNav({ farm, fieldCount, activeTab, systemMode, currentTime, drawerOpen, onSelectTab, onToggleDrawer }) {
+        const modeLabel =
+          systemMode === 'simulation'
+            ? 'Simulation Mode'
+            : systemMode === 'manual'
+            ? 'Manual Data Entry'
+            : 'Live ESP32 Mode · Offline';
+
+        return (
+          <header className="border-b border-[#e2e8f0] bg-white">
+            <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8">
+              <div className="flex flex-col gap-3 py-3.5 lg:flex-row lg:items-center lg:justify-between">
+                <div className="flex items-center gap-3 min-w-0">
+                  <ArvumLogo />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-baseline gap-x-2">
+                      <h1 className="font-display text-xl font-bold tracking-tight text-[#0f172a] leading-tight">ARVUM</h1>
+                      <span className="text-xs text-[#64748b]">Smarter irrigation. Stronger harvests.</span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-[#0f172a] truncate">
+                      <strong className="font-semibold">{farm.name}</strong>
+                      <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+                      <span className="text-[#64748b]">{farm.village}, {farm.district}</span>
+                      <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+                      <span className="font-mono text-[#064e3b] tabular-nums">{fieldCount} {fieldCount === 1 ? 'Field' : 'Fields'}</span>
                     </p>
                   </div>
+                </div>
 
-                  <div className="lg:border-l lg:border-[#e2e8f0] lg:pl-6 space-y-4">
-                    <div>
-                      <h3 className="text-xs font-semibold text-[#0f172a]">
-                        Sensor Fault Simulation
-                      </h3>
-                      <p className="text-[11px] text-[#64748b] mt-0.5">
-                        Kept separate from slider inputs. Forces affected plot into REVIEW status.
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label htmlFor="fault-plot-select" className="block text-[11px] font-medium text-[#64748b] mb-1">
-                          Target plot
-                        </label>
-                        <select
-                          id="fault-plot-select"
-                          value={faultTargetPlot}
-                          onChange={(e) => setFaultTargetPlot(e.target.value)}
-                          className="w-full rounded-lg border border-[#e2e8f0] bg-white px-2.5 py-2 text-xs font-medium text-[#0f172a]"
-                        >
-                          <option value="plot-a">Plot A · North Plot</option>
-                          <option value="plot-b">Plot B · South Plot</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label htmlFor="fault-type-select" className="block text-[11px] font-medium text-[#64748b] mb-1">
-                          Anomaly reading
-                        </label>
-                        <select
-                          id="fault-type-select"
-                          value={faultAnomalyType}
-                          onChange={(e) => setFaultAnomalyType(e.target.value)}
-                          className="w-full rounded-lg border border-[#e2e8f0] bg-white px-2.5 py-2 text-xs font-medium text-[#0f172a]"
-                        >
-                          <option value="LOW_ANOMALY">{FAULT_PRESETS.LOW_ANOMALY.label}</option>
-                          <option value="HIGH_ANOMALY">{FAULT_PRESETS.HIGH_ANOMALY.label}</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onSimulateFault(faultTargetPlot, faultAnomalyType)}
-                        className="flex-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition-colors whitespace-nowrap"
-                      >
-                        Simulate Sensor Fault
-                      </button>
-                      {activeTargetFault.active && (
-                        <button
-                          type="button"
-                          onClick={() => onClearFault(faultTargetPlot)}
-                          className="rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-xs font-semibold text-[#0f172a] hover:bg-[#f1f5f9] transition-colors whitespace-nowrap"
-                        >
-                          Reset Fault
-                        </button>
-                      )}
-                    </div>
-
-                    {anyFaultActive && (
-                      <p className="text-[11px] font-medium text-amber-800">
-                        Active fault:{' '}
-                        {[
-                          plotAFault.active ? `Plot A (${plotAFault.simulatedValue}%)` : null,
-                          plotBFault.active ? `Plot B (${plotBFault.simulatedValue}%)` : null,
-                        ]
-                          .filter(Boolean)
-                          .join(', ')}
-                      </p>
-                    )}
+                <div className="flex flex-wrap items-center gap-2.5 lg:justify-end">
+                  <div className="hidden xl:flex flex-col items-end mr-1">
+                    <span className={`text-[11px] font-semibold whitespace-nowrap ${systemMode === 'live' ? 'text-amber-800' : 'text-[#064e3b]'}`}>
+                      {modeLabel}
+                    </span>
+                    <span className="font-mono text-[11px] text-[#64748b] tabular-nums whitespace-nowrap">
+                      {formatDynamicDateTime(currentTime)}
+                    </span>
                   </div>
+                  <button
+                    type="button"
+                    onClick={onToggleDrawer}
+                    aria-expanded={drawerOpen}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      drawerOpen ? 'border-[#064e3b] bg-[#064e3b] text-white' : 'border-[#e2e8f0] bg-[#f8fafc] text-[#0f172a] hover:bg-[#f1f5f9]'
+                    }`}
+                  >
+                    {drawerOpen ? 'Hide Simulator' : 'Simulation Drawer'}
+                  </button>
                 </div>
               </div>
+
+              <nav aria-label="Primary navigation" className="flex items-center gap-1 overflow-x-auto border-t border-[#e2e8f0]">
+                {NAV_TABS.map((tab) => {
+                  const active = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => onSelectTab(tab.id)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`px-3.5 py-2.5 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                        active ? 'border-[#064e3b] text-[#064e3b] font-semibold' : 'border-transparent text-[#64748b] hover:text-[#0f172a]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+          </header>
+        );
+      }
+
+      function OverviewTab({ fields, evaluations, summary, weather, systemMode, onSelectField, onOpenApproval, onOpenAddField }) {
+        return (
+          <div className="space-y-5">
+            <section aria-label="Farm overview KPIs" className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+              <div className="rounded-xl border border-[#e2e8f0] bg-white p-4">
+                <p className="text-xs font-medium text-[#64748b]">Total Area</p>
+                <p className="mt-1.5 font-display text-2xl font-bold text-[#0f172a] tabular-nums">{summary.totalAreaHectares.toFixed(1)} ha</p>
+                <p className="mt-1 text-[11px] text-[#64748b]">Registered fields sum</p>
+              </div>
+              <div className="rounded-xl border border-[#e2e8f0] bg-white p-4">
+                <p className="text-xs font-medium text-[#64748b]">Fields Monitored</p>
+                <p className="mt-1.5 font-display text-2xl font-bold text-[#0f172a] tabular-nums">{summary.fieldsMonitored}</p>
+                <p className="mt-1 text-[11px] text-[#64748b]">Rain (24h): {weather.rainfallMm} mm</p>
+              </div>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/45 p-4">
+                <p className="text-xs font-medium text-[#064e3b]">IRRIGATE</p>
+                <p className="mt-1.5 font-display text-2xl font-bold text-[#064e3b] tabular-nums">{summary.irrigateCount}</p>
+                <p className="mt-1 text-[11px] text-[#064e3b]/80">Requires farmer review</p>
+              </div>
+              <div className="rounded-xl border border-blue-200 bg-blue-50/45 p-4">
+                <p className="text-xs font-medium text-blue-900">WAIT</p>
+                <p className="mt-1.5 font-display text-2xl font-bold text-blue-900 tabular-nums">{summary.waitCount}</p>
+                <p className="mt-1 text-[11px] text-blue-900/80">Adequate / rain hold</p>
+              </div>
+              <div className="col-span-2 lg:col-span-1 rounded-xl border border-amber-200 bg-amber-50/45 p-4">
+                <p className="text-xs font-medium text-amber-900">REVIEW</p>
+                <p className="mt-1.5 font-display text-2xl font-bold text-amber-900 tabular-nums">{summary.reviewCount}</p>
+                <p className="mt-1 text-[11px] text-amber-900/80">Sensor check / offline</p>
+              </div>
+            </section>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e2e8f0] bg-white px-4 py-3 text-xs">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span className="font-semibold text-[#064e3b]">{weather.stationLabel}</span>
+                <span className="text-[#0f172a] font-mono tabular-nums">{weather.temperatureC}°C · {weather.humidityPct}% RH · {weather.windSpeedKmh} km/h</span>
+                <span className={`font-mono font-semibold tabular-nums ${weather.rainfallMm >= 5 ? 'text-blue-700' : 'text-[#0f172a]'}`}>
+                  24h Rain: {weather.rainfallMm} mm ({weather.conditions})
+                </span>
+              </div>
+              <span className="text-[11px] text-[#64748b]">Demonstration Baseline Thresholds · No live weather API connected</span>
+            </div>
+
+            {fields.length === 0 ? (
+              <div className="rounded-xl border border-[#e2e8f0] bg-white p-10 text-center">
+                <h2 className="font-display text-lg font-bold text-[#0f172a]">No fields registered yet</h2>
+                <p className="mt-1 text-sm text-[#64748b]">Register your first plot to generate deterministic irrigation advisories.</p>
+                <button type="button" onClick={onOpenAddField} className="mt-4 rounded-lg bg-[#064e3b] px-4 py-2 text-sm font-semibold text-white hover:bg-[#053f30]">
+                  Open Field Manager
+                </button>
+              </div>
+            ) : (
+              <section aria-label="Registered fields" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-stretch">
+                {fields.map((field) => {
+                  const evalRes = evaluations[field.id];
+                  const styles = getStatusStyles(evalRes.status);
+                  const effStatus = getEffectiveSensorStatus(field, systemMode);
+                  const isOffline = effStatus === 'offline';
+                  const tag = getDataSourceTag(field.dataSource, systemMode);
+                  const phClass = classifySoilPh(field.soilPh);
+                  const barWidth = isOffline ? 0 : Math.max(0, Math.min(100, field.moisture));
+
+                  return (
+                    <article key={field.id} className="flex flex-col rounded-xl border border-[#e2e8f0] bg-white p-5 transition-colors hover:border-[#064e3b]/40">
+                      <div className="flex items-start justify-between gap-3">
+                        <button type="button" onClick={() => onSelectField(field.id)} className="text-left group min-w-0">
+                          <h2 className="font-display text-base font-bold text-[#0f172a] group-hover:text-[#064e3b] transition-colors">{field.name}</h2>
+                          <p className="mt-0.5 text-xs text-[#64748b]">{field.cropType} · {field.variety}</p>
+                        </button>
+                        <span className={`rounded-md border px-2 py-0.5 font-display text-[11px] font-bold tracking-wide whitespace-nowrap shrink-0 ${styles.badgeBg}`}>
+                          {styles.label}
+                        </span>
+                      </div>
+
+                      <div className="mt-3 min-h-[34px] flex flex-wrap content-start items-center gap-x-2 gap-y-0.5 text-[11px] text-[#64748b]">
+                        <span>{field.growthStage}</span>
+                        <span>·</span>
+                        <span>{field.soilType}</span>
+                        {field.soilPh !== null && (
+                          <>
+                            <span>·</span>
+                            <span className="font-mono tabular-nums">pH {field.soilPh} ({phClass})</span>
+                          </>
+                        )}
+                        <span>·</span>
+                        <span className="font-mono tabular-nums">
+                          {field.areaValue} {field.areaValue === 1 ? field.areaUnit.replace(/s$/, '') : field.areaUnit}
+                        </span>
+                      </div>
+
+                      <div className="mt-4 pt-3.5 border-t border-[#e2e8f0]">
+                        <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                          <span className="text-xs font-medium text-[#0f172a]">
+                            Soil Moisture <span className="font-mono text-[10px] font-semibold text-[#64748b]">{tag}</span>
+                          </span>
+                          <span className="font-display text-xl font-bold text-[#0f172a] tabular-nums">
+                            {isOffline ? 'Offline' : `${field.moisture}%`}
+                          </span>
+                        </div>
+                        <div className="relative h-2.5 w-full rounded-full bg-[#e2e8f0]">
+                          <div className="h-full rounded-full transition-all duration-200" style={{ width: `${barWidth}%`, backgroundColor: styles.accentHex }} />
+                          <div className="absolute -top-1 bottom-[-4px] w-0.5 bg-[#0f172a]" style={{ left: `${field.baselineThreshold}%` }} />
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between text-[11px] text-[#64748b]">
+                          <span>Baseline threshold: {field.baselineThreshold}%</span>
+                          <span className="font-mono tabular-nums">{field.lastUpdated}</span>
+                        </div>
+                      </div>
+
+                      <div className={`mt-3.5 rounded-lg border p-3 text-xs leading-relaxed ${styles.bg} ${styles.border} ${styles.text}`}>
+                        <p className="font-medium text-[#0f172a]">{evalRes.explanation}</p>
+                        {field.approvalAction === 'Approved' && evalRes.status === 'IRRIGATE' && (
+                          <p className="mt-1.5 font-semibold text-[#064e3b]">Farmer Approved · Signal Ready (Demo only — no pump connected)</p>
+                        )}
+                        {field.approvalAction === 'Dismissed' && evalRes.status === 'IRRIGATE' && (
+                          <p className="mt-1.5 font-semibold text-[#0f172a]">Recommendation Dismissed by Farmer</p>
+                        )}
+                      </div>
+
+                      <div className="mt-auto pt-4 flex items-center gap-2">
+                        {evalRes.status === 'IRRIGATE' ? (
+                          <>
+                            <button type="button" onClick={() => onOpenApproval(field.id)} className="flex-1 rounded-lg bg-[#064e3b] px-3 py-2 text-xs font-semibold text-white hover:bg-[#053f30]">
+                              Review & Authorise
+                            </button>
+                            <button type="button" onClick={() => onSelectField(field.id)} className="rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-xs font-semibold text-[#0f172a] hover:bg-[#f1f5f9]">
+                              Details
+                            </button>
+                          </>
+                        ) : (
+                          <button type="button" onClick={() => onSelectField(field.id)} className="flex-1 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-3 py-2 text-xs font-semibold text-[#0f172a] hover:bg-[#f1f5f9]">
+                            View Field Details
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </section>
             )}
+          </div>
+        );
+      }
+
+      function FieldManager({ fields, onSaveField, onDeleteField }) {
+        const emptyForm = () => ({
+          id: null,
+          name: '',
+          areaValue: '1.0',
+          areaUnit: 'Hectares',
+          cropType: 'Grapes',
+          variety: 'Thompson Seedless',
+          growthStage: 'Vegetative',
+          irrigationMethod: 'Drip',
+          soilType: 'Loamy',
+          soilPh: '',
+          drainageNotes: '',
+          organicMatterNotes: '',
+          dataSource: 'Simulated Probe',
+          esp32Pin: 'GPIO 33',
+          baselineThreshold: String(getSuggestedThreshold('Grapes', 'Vegetative')),
+          moisture: '34',
+        });
+
+        const [formOpen, setFormOpen] = useState(false);
+        const [form, setForm] = useState(emptyForm);
+        const [error, setError] = useState('');
+        const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+
+        const parsedPh = form.soilPh.trim() === '' ? null : parseFloat(form.soilPh);
+        const phClass = classifySoilPh(parsedPh);
+
+        const handleOpenEdit = (field) => {
+          setForm({
+            id: field.id,
+            name: field.name,
+            areaValue: String(field.areaValue),
+            areaUnit: field.areaUnit,
+            cropType: field.cropType,
+            variety: field.variety,
+            growthStage: field.growthStage,
+            irrigationMethod: field.irrigationMethod,
+            soilType: field.soilType,
+            soilPh: field.soilPh === null ? '' : String(field.soilPh),
+            drainageNotes: field.drainageNotes,
+            organicMatterNotes: field.organicMatterNotes,
+            dataSource: field.dataSource,
+            esp32Pin: field.esp32Pin,
+            baselineThreshold: String(field.baselineThreshold),
+            moisture: String(field.moisture),
+          });
+          setError('');
+          setFormOpen(true);
+        };
+
+        const handleCropChange = (nextCrop) => {
+          const preset = CROP_PRESETS.find((c) => c.cropType === nextCrop);
+          setForm((prev) => ({
+            ...prev,
+            cropType: nextCrop,
+            variety: preset ? preset.defaultVariety : prev.variety,
+            baselineThreshold: String(getSuggestedThreshold(nextCrop, prev.growthStage)),
+          }));
+        };
+
+        const handleStageChange = (nextStage) => {
+          setForm((prev) => ({
+            ...prev,
+            growthStage: nextStage,
+            baselineThreshold: String(getSuggestedThreshold(prev.cropType, nextStage)),
+          }));
+        };
+
+        const handleSubmit = (e) => {
+          e.preventDefault();
+          const areaNum = parseFloat(form.areaValue);
+          const thresholdNum = parseFloat(form.baselineThreshold);
+          const moistureNum = parseFloat(form.moisture);
+          if (!form.name.trim()) { setError('Field Identifier is required.'); return; }
+          if (Number.isNaN(areaNum) || areaNum <= 0) { setError('Field Area must be a positive number.'); return; }
+          if (Number.isNaN(thresholdNum) || thresholdNum < 10 || thresholdNum > 80) { setError('Baseline threshold must be between 10% and 80%.'); return; }
+          if (Number.isNaN(moistureNum) || moistureNum < 0 || moistureNum > 100) { setError('Moisture must be between 0% and 100%.'); return; }
+          if (parsedPh !== null && (Number.isNaN(parsedPh) || parsedPh < 0 || parsedPh > 14)) { setError('Soil pH must be between 0.0 and 14.0.'); return; }
+
+          const isNew = form.id === null;
+          const existing = !isNew ? fields.find((f) => f.id === form.id) : undefined;
+          const finalMoisture = Math.round(moistureNum);
+          const record = {
+            id: existing ? existing.id : `fld-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: form.name.trim(),
+            areaValue: Math.round(areaNum * 100) / 100,
+            areaUnit: form.areaUnit,
+            cropType: form.cropType,
+            variety: form.variety.trim() || 'Unspecified',
+            growthStage: form.growthStage,
+            irrigationMethod: form.irrigationMethod,
+            soilType: form.soilType,
+            soilPh: parsedPh === null ? null : Math.round(parsedPh * 10) / 10,
+            drainageNotes: form.drainageNotes.trim(),
+            organicMatterNotes: form.organicMatterNotes.trim(),
+            dataSource: form.dataSource,
+            esp32Pin: form.esp32Pin.trim() || 'GPIO 33',
+            baselineThreshold: Math.round(thresholdNum),
+            moisture: finalMoisture,
+            sensorStatus: existing ? existing.sensorStatus : 'nominal',
+            lastUpdated: formatReadingTime(new Date()),
+            history: existing
+              ? existing.history
+              : [
+                  { day: 'Mon', moisture: Math.min(92, finalMoisture + 9) },
+                  { day: 'Tue', moisture: Math.min(90, finalMoisture + 7) },
+                  { day: 'Wed', moisture: Math.min(89, finalMoisture + 5) },
+                  { day: 'Thu', moisture: Math.min(88, finalMoisture + 4) },
+                  { day: 'Fri', moisture: Math.min(86, finalMoisture + 2) },
+                  { day: 'Sat', moisture: Math.min(85, finalMoisture + 1) },
+                  { day: 'Sun', moisture: finalMoisture },
+                ],
+            approvalAction: 'Pending',
+            approvalTimestamp: null,
+            approvalSnapshotKey: null,
+          };
+          onSaveField(record, isNew);
+          setFormOpen(false);
+          setError('');
+        };
+
+        return (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-xl font-bold text-[#0f172a]">Soil Profile & Field Manager</h2>
+                <p className="text-xs text-[#64748b] mt-0.5">
+                  Add, edit, or delete any number of fields. Thresholds are <strong className="font-semibold text-[#064e3b]">Demonstration Baseline Thresholds</strong> only.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setForm(emptyForm()); setError(''); setFormOpen(true); }}
+                className="rounded-lg bg-[#064e3b] px-4 py-2 text-xs font-semibold text-white hover:bg-[#053f30] whitespace-nowrap"
+              >
+                + Add New Field
+              </button>
+            </div>
+
+            {formOpen && (
+              <section className="rounded-xl border border-[#064e3b]/30 bg-white p-5 sm:p-6">
+                <div className="flex items-center justify-between pb-3.5 border-b border-[#e2e8f0]">
+                  <h3 className="font-display text-base font-bold text-[#0f172a]">{form.id ? 'Edit Field Profile' : 'Register New Field'}</h3>
+                  <button type="button" onClick={() => setFormOpen(false)} className="text-xs font-semibold text-[#64748b] hover:text-[#0f172a]">Cancel</button>
+                </div>
+
+                <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+                  {error && <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900">{error}</div>}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                    <div className="md:col-span-2">
+                      <label htmlFor="fld-name" className="block text-xs font-semibold text-[#0f172a] mb-1">Field Identifier *</label>
+                      <input id="fld-name" type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g., Block D - West Onion" className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm" />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor="fld-area" className="block text-xs font-semibold text-[#0f172a] mb-1">Area *</label>
+                        <input id="fld-area" type="number" step="0.1" min="0.1" value={form.areaValue} onChange={(e) => setForm({ ...form, areaValue: e.target.value })} className="w-full rounded-lg border border-[#e2e8f0] px-2.5 py-2 font-mono text-sm tabular-nums" />
+                      </div>
+                      <div>
+                        <label htmlFor="fld-unit" className="block text-xs font-semibold text-[#0f172a] mb-1">Unit</label>
+                        <select id="fld-unit" value={form.areaUnit} onChange={(e) => setForm({ ...form, areaUnit: e.target.value })} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-2 py-2 text-xs">
+                          {AREA_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                    <div>
+                      <label htmlFor="fld-crop" className="block text-xs font-semibold text-[#0f172a] mb-1">Crop Type</label>
+                      <select id="fld-crop" value={form.cropType} onChange={(e) => handleCropChange(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm">
+                        {CROP_PRESETS.map((c) => <option key={c.cropType} value={c.cropType}>{c.cropType}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="fld-variety" className="block text-xs font-semibold text-[#0f172a] mb-1">Variety</label>
+                      <input id="fld-variety" type="text" value={form.variety} onChange={(e) => setForm({ ...form, variety: e.target.value })} className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm" />
+                    </div>
+                    <div>
+                      <label htmlFor="fld-stage" className="block text-xs font-semibold text-[#0f172a] mb-1">Growth Stage</label>
+                      <select id="fld-stage" value={form.growthStage} onChange={(e) => handleStageChange(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm">
+                        {GROWTH_STAGES.map((s) => <option key={s} value={s}>{s}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="fld-irr" className="block text-xs font-semibold text-[#0f172a] mb-1">Irrigation Method</label>
+                      <select id="fld-irr" value={form.irrigationMethod} onChange={(e) => setForm({ ...form, irrigationMethod: e.target.value })} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm">
+                        {IRRIGATION_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 pt-2 border-t border-[#e2e8f0]">
+                    <div>
+                      <label htmlFor="fld-soil" className="block text-xs font-semibold text-[#0f172a] mb-1">Soil Type</label>
+                      <select id="fld-soil" value={form.soilType} onChange={(e) => setForm({ ...form, soilType: e.target.value })} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm">
+                        {SOIL_TYPES.map((st) => <option key={st} value={st}>{st}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="fld-ph" className="block text-xs font-semibold text-[#0f172a] mb-1">Soil pH (optional)</label>
+                      <div className="flex items-center gap-2">
+                        <input id="fld-ph" type="number" step="0.1" min="0" max="14" placeholder="6.8" value={form.soilPh} onChange={(e) => setForm({ ...form, soilPh: e.target.value })} className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 font-mono text-sm tabular-nums" />
+                        <span className={`shrink-0 text-[11px] font-semibold px-2 py-1 rounded border whitespace-nowrap ${
+                          phClass === 'Acidic' ? 'bg-amber-50 text-amber-800 border-amber-200' :
+                          phClass === 'Alkaline' ? 'bg-blue-50 text-blue-800 border-blue-200' :
+                          phClass === 'Neutral' ? 'bg-emerald-50 text-[#064e3b] border-emerald-200' :
+                          'bg-[#f1f5f9] text-[#64748b] border-[#e2e8f0]'
+                        }`}>
+                          {phClass}
+                        </span>
+                      </div>
+                    </div>
+                    <div>
+                      <label htmlFor="fld-threshold" className="block text-xs font-semibold text-[#0f172a] mb-1">MAD Threshold (%)</label>
+                      <input id="fld-threshold" type="number" min="10" max="80" value={form.baselineThreshold} onChange={(e) => setForm({ ...form, baselineThreshold: e.target.value })} className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 font-mono text-sm tabular-nums" />
+                    </div>
+                    <div>
+                      <label htmlFor="fld-moisture" className="block text-xs font-semibold text-[#0f172a] mb-1">Current Moisture (%)</label>
+                      <input id="fld-moisture" type="number" min="0" max="100" value={form.moisture} onChange={(e) => setForm({ ...form, moisture: e.target.value })} className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 font-mono text-sm tabular-nums" />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                    <div>
+                      <label htmlFor="fld-source" className="block text-xs font-semibold text-[#0f172a] mb-1">Assigned Data Source</label>
+                      <select id="fld-source" value={form.dataSource} onChange={(e) => setForm({ ...form, dataSource: e.target.value })} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm">
+                        {DATA_SOURCES.map((ds) => <option key={ds} value={ds}>{ds}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="fld-pin" className="block text-xs font-semibold text-[#0f172a] mb-1">ESP32 Pin Label</label>
+                      <input id="fld-pin" type="text" value={form.esp32Pin} onChange={(e) => setForm({ ...form, esp32Pin: e.target.value })} className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 font-mono text-xs" />
+                    </div>
+                    <div>
+                      <label htmlFor="fld-drainage" className="block text-xs font-semibold text-[#0f172a] mb-1">Soil Drainage Notes</label>
+                      <input id="fld-drainage" type="text" value={form.drainageNotes} onChange={(e) => setForm({ ...form, drainageNotes: e.target.value })} placeholder="Well-drained raised beds" className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm" />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="fld-organic" className="block text-xs font-semibold text-[#0f172a] mb-1">Organic Matter Notes (optional)</label>
+                    <input id="fld-organic" type="text" value={form.organicMatterNotes} onChange={(e) => setForm({ ...form, organicMatterNotes: e.target.value })} placeholder="Compost applied pre-pruning" className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm" />
+                  </div>
+
+                  <div className="pt-3 border-t border-[#e2e8f0] flex justify-end gap-2.5">
+                    <button type="button" onClick={() => setFormOpen(false)} className="rounded-lg border border-[#e2e8f0] bg-white px-4 py-2 text-xs font-semibold">Cancel</button>
+                    <button type="submit" className="rounded-lg bg-[#064e3b] px-5 py-2 text-xs font-semibold text-white hover:bg-[#053f30]">{form.id ? 'Update Field' : 'Save Field'}</button>
+                  </div>
+                </form>
+              </section>
+            )}
+
+            <section className="rounded-xl border border-[#e2e8f0] bg-white overflow-hidden">
+              {fields.length === 0 ? (
+                <div className="p-10 text-center text-xs text-[#64748b]">No fields registered yet. Click &ldquo;+ Add New Field&rdquo; to begin.</div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#e2e8f0] bg-[#f8fafc]">
+                        <th className="py-2.5 px-4 text-xs font-semibold text-[#64748b]">Field</th>
+                        <th className="py-2.5 px-3 text-xs font-semibold text-[#64748b]">Crop & Stage</th>
+                        <th className="py-2.5 px-3 text-xs font-semibold text-[#64748b]">Soil & pH</th>
+                        <th className="py-2.5 px-3 text-xs font-semibold text-[#64748b]">Area</th>
+                        <th className="py-2.5 px-3 text-xs font-semibold text-[#64748b]">Threshold</th>
+                        <th className="py-2.5 px-3 text-xs font-semibold text-[#64748b]">Source</th>
+                        <th className="py-2.5 px-4 text-xs font-semibold text-[#64748b] text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#e2e8f0]">
+                      {fields.map((field) => (
+                        <tr key={field.id} className="hover:bg-[#f8fafc]/80">
+                          <td className="py-3 px-4">
+                            <p className="text-sm font-semibold text-[#0f172a]">{field.name}</p>
+                            <p className="text-[11px] text-[#64748b]">{field.irrigationMethod} irrigation</p>
+                          </td>
+                          <td className="py-3 px-3">
+                            <p className="text-xs font-medium text-[#0f172a]">{field.cropType} · {field.variety}</p>
+                            <p className="text-[11px] text-[#64748b]">{field.growthStage}</p>
+                          </td>
+                          <td className="py-3 px-3">
+                            <p className="text-xs font-medium text-[#0f172a]">{field.soilType}</p>
+                            <p className="text-[11px] text-[#64748b] font-mono tabular-nums">
+                              {field.soilPh !== null ? `pH ${field.soilPh} · ${classifySoilPh(field.soilPh)}` : 'pH not set'}
+                            </p>
+                          </td>
+                          <td className="py-3 px-3 font-mono text-xs tabular-nums whitespace-nowrap">{field.areaValue} {field.areaUnit}</td>
+                          <td className="py-3 px-3 font-mono text-xs tabular-nums text-[#064e3b] whitespace-nowrap">{field.baselineThreshold}%</td>
+                          <td className="py-3 px-3 text-xs text-[#64748b] whitespace-nowrap">
+                            {field.dataSource}{field.dataSource === 'Live ESP32 Pin' ? ` (${field.esp32Pin})` : ''}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            {confirmDeleteId === field.id ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <button type="button" onClick={() => { onDeleteField(field.id); setConfirmDeleteId(null); }} className="rounded bg-amber-600 px-2 py-1 text-[11px] font-semibold text-white">Delete</button>
+                                <button type="button" onClick={() => setConfirmDeleteId(null)} className="rounded border border-[#e2e8f0] bg-white px-2 py-1 text-[11px] font-semibold">Cancel</button>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-2">
+                                <button type="button" onClick={() => handleOpenEdit(field)} className="text-xs font-semibold text-[#064e3b] hover:underline">Edit</button>
+                                <button type="button" onClick={() => setConfirmDeleteId(field.id)} className="text-xs font-semibold text-[#64748b] hover:text-amber-800 hover:underline">Delete</button>
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+        );
+      }
+
+      function SimulationPanel({ fields, systemMode, weatherPreset, compact, onModeChange, onWeatherChange, onMoistureChange, onToggleFault, onResetReadings }) {
+        const weather = WEATHER_PRESETS[weatherPreset];
+        const modes = [
+          { id: 'simulation', label: 'Simulation Mode', desc: 'Interactive sliders · [SIMULATED]' },
+          { id: 'manual', label: 'Manual Data Entry', desc: 'Typed probe inputs · [MANUAL ENTRY]' },
+          { id: 'live', label: 'Live ESP32 Mode', desc: 'Hardware check · Offline if unpaired' },
+        ];
+        const weatherBtns = [
+          { id: 'dry', label: 'Dry', detail: '0 mm · 32°C' },
+          { id: 'drizzle', label: 'Drizzle', detail: '2.5 mm · 29°C' },
+          { id: 'heavy_rain', label: 'Heavy Rain', detail: '12 mm · 25°C' },
+        ];
+
+        return (
+          <section aria-label="Hardware and simulation controls" className={`rounded-xl border border-[#e2e8f0] bg-white ${compact ? 'p-4 sm:p-5' : 'p-5 sm:p-6'}`}>
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#e2e8f0]">
+              <div>
+                <h2 className="font-display text-base sm:text-lg font-bold text-[#0f172a]">Hardware & Simulation Control Panel</h2>
+                <p className="mt-0.5 text-xs text-[#64748b]">Simulated readings are never presented as real sensor streams.</p>
+              </div>
+              <button type="button" onClick={onResetReadings} className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-3 py-1.5 text-xs font-semibold hover:bg-[#f1f5f9]">
+                Reset Readings & Weather
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-semibold text-[#0f172a]">Operating Mode</h3>
+                <div className="grid grid-cols-1 gap-2">
+                  {modes.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onModeChange(m.id)}
+                      aria-pressed={systemMode === m.id}
+                      className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                        systemMode === m.id ? 'border-[#064e3b] bg-[#064e3b] text-white' : 'border-[#e2e8f0] bg-[#f8fafc] text-[#0f172a] hover:bg-[#f1f5f9]'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold">{m.label}</p>
+                      <p className={`text-[11px] ${systemMode === m.id ? 'text-emerald-100' : 'text-[#64748b]'}`}>{m.desc}</p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2.5 lg:border-l lg:border-[#e2e8f0] lg:pl-5">
+                <h3 className="text-xs font-semibold text-[#0f172a]">Weather Simulator</h3>
+                <div className="grid grid-cols-3 gap-2">
+                  {weatherBtns.map((wb) => (
+                    <button
+                      key={wb.id}
+                      type="button"
+                      onClick={() => onWeatherChange(wb.id)}
+                      aria-pressed={weatherPreset === wb.id}
+                      className={`rounded-lg border px-2 py-2.5 text-center transition-colors ${
+                        weatherPreset === wb.id ? 'border-[#064e3b] bg-[#064e3b] text-white' : 'border-[#e2e8f0] bg-white text-[#0f172a] hover:bg-[#f1f5f9]'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold">{wb.label}</p>
+                      <p className={`text-[10px] font-mono tabular-nums mt-0.5 ${weatherPreset === wb.id ? 'text-emerald-100' : 'text-[#64748b]'}`}>{wb.detail}</p>
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-[#64748b] leading-relaxed">
+                  Simulated station: <strong className="font-semibold text-[#0f172a]">{weather.conditions}</strong> · {weather.rainfallMm} mm expected in 24h. Rain ≥ 5.0 mm triggers Rule 2 (WAIT).
+                </p>
+              </div>
+
+              <div className="space-y-2.5 lg:border-l lg:border-[#e2e8f0] lg:pl-5">
+                <h3 className="text-xs font-semibold text-[#0f172a]">ESP32 Hardware Status</h3>
+                <div className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-3.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#64748b]">ESP32 Wi-Fi Link</span>
+                    <span className="font-semibold text-amber-800">Offline (No Device)</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#64748b]">Telemetry Channel</span>
+                    <span className="font-semibold text-[#064e3b]">
+                      {systemMode === 'simulation' ? 'Simulated' : systemMode === 'manual' ? 'Manual Entry' : 'Offline / Standby'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#64748b]">Pump Relay Control</span>
+                    <span className="font-semibold text-[#64748b]">Not connected</span>
+                  </div>
+                  <p className="pt-2 border-t border-[#e2e8f0] text-[11px] text-[#64748b]">
+                    Live ESP32 Mode never fabricates sensor readings; unpaired ESP32 pins show REVIEW (Offline).
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-[#e2e8f0]">
+              <h3 className="text-xs font-semibold text-[#0f172a] mb-3">Per-Field Soil Moisture Controls ({fields.length})</h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {fields.map((field) => {
+                  const isOffline = getEffectiveSensorStatus(field, systemMode) === 'offline';
+                  const tag = getDataSourceTag(field.dataSource, systemMode);
+                  return (
+                    <div key={field.id} className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-3.5 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#0f172a] truncate">{field.name}</p>
+                          <p className="text-[10px] font-mono text-[#64748b]">{tag} · Threshold {field.baselineThreshold}%</p>
+                        </div>
+                        <span className="font-mono text-sm font-bold text-[#064e3b] tabular-nums">{isOffline ? 'Offline' : `${field.moisture}%`}</span>
+                      </div>
+                      {systemMode === 'manual' ? (
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] text-[#64748b]">Enter %:</span>
+                          <input type="number" min={0} max={100} value={field.moisture} onChange={(e) => onMoistureChange(field.id, Math.max(0, Math.min(100, Number(e.target.value) || 0)))} className="w-20 rounded border border-[#e2e8f0] bg-white px-2 py-1 font-mono text-xs tabular-nums" />
+                        </div>
+                      ) : (
+                        <input type="range" min={0} max={100} value={field.moisture} disabled={isOffline} onChange={(e) => onMoistureChange(field.id, Number(e.target.value))} className="arvum-slider" aria-label={`Adjust moisture for ${field.name}`} />
+                      )}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] text-[#64748b]">{isOffline ? 'ESP32 offline' : field.sensorStatus === 'fault' ? 'Simulated fault active' : 'Nominal probe reading'}</span>
+                        <button type="button" disabled={isOffline} onClick={() => onToggleFault(field.id)} className={`rounded border px-2 py-0.5 text-[10px] font-semibold disabled:opacity-40 ${field.sensorStatus === 'fault' ? 'border-amber-400 bg-amber-100 text-amber-900' : 'border-[#e2e8f0] bg-white text-[#64748b]'}`}>
+                          {field.sensorStatus === 'fault' ? 'Clear Fault' : 'Inject Fault'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </section>
         );
       }
 
-      function FarmerApprovalModal({
-        open,
-        plot,
-        effectiveMoisture,
-        threshold,
-        rainfallForecast,
-        recommendation,
-        onConfirm,
-        onDismiss,
-        onClose,
-      }) {
-        const dialogRef = useRef(null);
+      function AdvisoryHistoryTab({ entries }) {
+        const [statusFilter, setStatusFilter] = useState('ALL');
+        const [sourceFilter, setSourceFilter] = useState('ALL');
+        const [search, setSearch] = useState('');
 
-        useEffect(() => {
-          if (!open) return;
-          const handleKey = (e) => {
-            if (e.key === 'Escape') onClose();
-          };
-          window.addEventListener('keydown', handleKey);
-          dialogRef.current?.focus();
-          return () => window.removeEventListener('keydown', handleKey);
-        }, [open, onClose]);
-
-        if (!open || !plot || !recommendation) return null;
-        const isReviewBlocked = recommendation.status === 'REVIEW';
+        const filtered = useMemo(
+          () =>
+            entries.filter((e) => {
+              if (statusFilter !== 'ALL' && e.recommendation !== statusFilter) return false;
+              if (sourceFilter !== 'ALL' && e.dataSourceTag !== sourceFilter) return false;
+              if (search.trim()) {
+                const q = search.toLowerCase();
+                return e.fieldName.toLowerCase().includes(q) || e.farmerAction.toLowerCase().includes(q) || e.note.toLowerCase().includes(q);
+              }
+              return true;
+            }),
+          [entries, statusFilter, sourceFilter, search]
+        );
 
         return (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-[#0f172a]/50 p-4 backdrop-blur-[2px]"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="approval-modal-title"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) onClose();
-            }}
-          >
-            <div
-              ref={dialogRef}
-              tabIndex={-1}
-              className="w-full max-w-lg rounded-xl border border-[#e2e8f0] bg-white p-6 shadow-xl outline-none"
-            >
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2 className="font-display text-xl font-bold text-[#0f172a]">Immutable Advisory & Decision History</h2>
+                <p className="text-xs text-[#64748b] mt-0.5">Append-only farmer decision log persisted in browser <span className="font-mono">localStorage</span>.</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter by field or action..." className="rounded-lg border border-[#e2e8f0] bg-white px-3 py-1.5 text-xs" />
+                <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="rounded-lg border border-[#e2e8f0] bg-white px-2.5 py-1.5 text-xs">
+                  <option value="ALL">All Recommendations</option>
+                  <option value="IRRIGATE">IRRIGATE</option>
+                  <option value="WAIT">WAIT</option>
+                  <option value="REVIEW">REVIEW</option>
+                </select>
+                <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} className="rounded-lg border border-[#e2e8f0] bg-white px-2.5 py-1.5 text-xs">
+                  <option value="ALL">All Data Sources</option>
+                  <option value="[SIMULATED]">[SIMULATED]</option>
+                  <option value="[MANUAL ENTRY]">[MANUAL ENTRY]</option>
+                  <option value="[LIVE SENSOR]">[LIVE SENSOR]</option>
+                </select>
+              </div>
+            </div>
+
+            <section className="rounded-xl border border-[#e2e8f0] bg-white overflow-hidden">
+              {filtered.length === 0 ? (
+                <div className="p-10 text-center text-xs text-[#64748b]">No matching audit log entries.</div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#e2e8f0] bg-[#f8fafc]">
+                        <th className="py-2.5 px-4 text-xs font-semibold text-[#64748b]">Timestamp</th>
+                        <th className="py-2.5 px-3 text-xs font-semibold text-[#64748b]">Field Name</th>
+                        <th className="py-2.5 px-3 text-xs font-semibold text-[#64748b]">Moisture & Rain</th>
+                        <th className="py-2.5 px-3 text-xs font-semibold text-[#64748b]">Recommendation</th>
+                        <th className="py-2.5 px-3 text-xs font-semibold text-[#64748b]">Farmer Action</th>
+                        <th className="py-2.5 px-4 text-xs font-semibold text-[#64748b]">Data Source Tag</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#e2e8f0]">
+                      {filtered.map((entry) => {
+                        const st = getStatusStyles(entry.recommendation);
+                        return (
+                          <tr key={entry.id} className="hover:bg-[#f8fafc]">
+                            <td className="py-3 px-4 font-mono text-[11px] text-[#64748b] tabular-nums whitespace-nowrap">{entry.timestamp}</td>
+                            <td className="py-3 px-3">
+                              <p className="text-xs font-semibold text-[#0f172a]">{entry.fieldName}</p>
+                              <p className="text-[11px] text-[#64748b]">{entry.note}</p>
+                            </td>
+                            <td className="py-3 px-3 font-mono text-xs tabular-nums whitespace-nowrap">{entry.moisturePct === null ? 'Offline' : `${entry.moisturePct}%`} · {entry.rainfallMm} mm</td>
+                            <td className="py-3 px-3 whitespace-nowrap"><span className={`rounded-md border px-2 py-0.5 font-display text-[11px] font-bold ${st.badgeBg}`}>{st.label}</span></td>
+                            <td className="py-3 px-3 whitespace-nowrap text-xs font-semibold">{entry.farmerAction}</td>
+                            <td className="py-3 px-4 whitespace-nowrap font-mono text-[11px] font-semibold">{entry.dataSourceTag}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+        );
+      }
+
+      function FarmSettings({ farm, onSaveFarm, onResetWorkspace }) {
+        const [name, setName] = useState(farm.name);
+        const [country, setCountry] = useState(farm.country);
+        const [stateName, setStateName] = useState(farm.state);
+        const [district, setDistrict] = useState(farm.district);
+        const [village, setVillage] = useState(farm.village);
+        const [coordinates, setCoordinates] = useState(farm.coordinates);
+        const [areaValue, setAreaValue] = useState(String(farm.totalAreaValue));
+        const [areaUnit, setAreaUnit] = useState(farm.totalAreaUnit);
+        const [saved, setSaved] = useState(false);
+        const [confirmReset, setConfirmReset] = useState(false);
+
+        const handleSubmit = (e) => {
+          e.preventDefault();
+          const parsed = parseFloat(areaValue);
+          if (!name.trim() || !village.trim() || Number.isNaN(parsed) || parsed <= 0) return;
+          onSaveFarm({
+            name: name.trim(),
+            country: country.trim() || 'India',
+            state: stateName.trim() || 'Maharashtra',
+            district: district.trim() || 'Nashik',
+            village: village.trim(),
+            coordinates: coordinates.trim(),
+            totalAreaValue: Math.round(parsed * 100) / 100,
+            totalAreaUnit: areaUnit,
+            updatedAt: new Date().toLocaleString('en-IN'),
+          });
+          setSaved(true);
+          window.setTimeout(() => setSaved(false), 3000);
+        };
+
+        return (
+          <div className="max-w-3xl space-y-6">
+            <section className="rounded-xl border border-[#e2e8f0] bg-white p-5 sm:p-6">
+              <div className="pb-4 border-b border-[#e2e8f0]">
+                <h2 className="font-display text-lg font-bold text-[#0f172a]">Farm Settings & Profile</h2>
+                <p className="mt-1 text-xs text-[#64748b]">Last updated: {farm.updatedAt} · Persisted in localStorage.</p>
+              </div>
+              <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+                {saved && <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-[#064e3b]">Farm profile saved to localStorage.</div>}
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Farm Name</label>
+                  <input type="text" value={name} onChange={(e) => setName(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm" />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div><label className="block text-xs font-semibold mb-1">Country</label><input type="text" value={country} onChange={(e) => setCountry(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm" /></div>
+                  <div><label className="block text-xs font-semibold mb-1">State</label><input type="text" value={stateName} onChange={(e) => setStateName(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm" /></div>
+                  <div><label className="block text-xs font-semibold mb-1">District</label><input type="text" value={district} onChange={(e) => setDistrict(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm" /></div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div><label className="block text-xs font-semibold mb-1">Village / Locality</label><input type="text" value={village} onChange={(e) => setVillage(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm" /></div>
+                  <div><label className="block text-xs font-semibold mb-1">GPS / Coordinates</label><input type="text" value={coordinates} onChange={(e) => setCoordinates(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 font-mono text-xs" /></div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
+                  <div className="col-span-1 sm:col-span-2"><label className="block text-xs font-semibold mb-1">Registered Land Area</label><input type="number" step="0.1" min="0.1" value={areaValue} onChange={(e) => setAreaValue(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] px-3 py-2 font-mono text-sm tabular-nums" /></div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">Unit</label>
+                    <select value={areaUnit} onChange={(e) => setAreaUnit(e.target.value)} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm">
+                      {AREA_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+                    </select>
+                  </div>
+                </div>
+                <div className="pt-3 border-t border-[#e2e8f0] flex justify-end">
+                  <button type="submit" className="rounded-lg bg-[#064e3b] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#053f30]">Save Farm Profile</button>
+                </div>
+              </form>
+            </section>
+
+            <section className="rounded-xl border border-[#e2e8f0] bg-white p-5 sm:p-6">
+              <h3 className="font-display text-base font-bold text-[#0f172a]">Reset Local Workspace</h3>
+              <p className="mt-1 text-xs text-[#64748b]">Clears saved farm profile, fields, and advisory history from localStorage.</p>
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                {!confirmReset ? (
+                  <button type="button" onClick={() => setConfirmReset(true)} className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900">Clear All Local Data</button>
+                ) : (
+                  <>
+                    <span className="text-xs font-medium text-amber-900">Confirm reset?</span>
+                    <button type="button" onClick={onResetWorkspace} className="rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white">Confirm Reset</button>
+                    <button type="button" onClick={() => setConfirmReset(false)} className="rounded-lg border border-[#e2e8f0] bg-white px-3.5 py-2 text-xs font-semibold">Cancel</button>
+                  </>
+                )}
+              </div>
+            </section>
+          </div>
+        );
+      }
+
+      function FieldDetailModal({ field, recommendation, weather, systemMode, onClose, onOpenApproval }) {
+        useEffect(() => {
+          if (!field) return;
+          const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+          window.addEventListener('keydown', onKey);
+          return () => window.removeEventListener('keydown', onKey);
+        }, [field, onClose]);
+
+        if (!field || !recommendation) return null;
+        const styles = getStatusStyles(recommendation.status);
+        const effStatus = getEffectiveSensorStatus(field, systemMode);
+        const isOffline = effStatus === 'offline';
+        const tag = getDataSourceTag(field.dataSource, systemMode);
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0f172a]/50 p-4 backdrop-blur-[2px]" role="dialog" aria-modal="true" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+            <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-[#e2e8f0] bg-white p-6 shadow-xl">
               <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#e2e8f0]">
                 <div>
-                  <p className="text-xs font-medium text-[#064e3b]">
-                    Farmer Decision Review · {plot.code}
-                  </p>
-                  <h2 id="approval-modal-title" className="mt-1 font-display text-xl font-bold text-[#0f172a]">
-                    {plot.name} — Irrigation Authorisation
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <span className={`rounded-md border px-2 py-0.5 font-display text-[11px] font-bold ${styles.badgeBg}`}>{styles.label}</span>
+                    <span className="font-mono text-[11px] font-semibold text-[#64748b]">{tag}</span>
+                  </div>
+                  <h2 className="mt-1.5 font-display text-xl font-bold text-[#0f172a]">{field.name}</h2>
+                  <p className="text-xs text-[#64748b]">{field.cropType} ({field.variety}) · {field.growthStage} · {field.irrigationMethod} · {field.areaValue} {field.areaUnit}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close review modal"
-                  className="rounded-lg p-1.5 text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#0f172a] transition-colors"
-                >
-                  <svg viewBox="0 0 20 20" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                    <path d="M5 5l10 10M15 5L5 15" />
-                  </svg>
-                </button>
+                <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-1.5 text-[#64748b] hover:bg-[#f1f5f9]">✕</button>
               </div>
-
-              <dl className="mt-4 grid grid-cols-3 gap-3 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] p-3.5">
-                <div>
-                  <dt className="text-[11px] text-[#64748b]">Current Moisture</dt>
-                  <dd className="mt-0.5 font-mono text-base font-bold text-[#0f172a] tabular-nums">
-                    {effectiveMoisture}%
-                  </dd>
+              <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-5 items-center">
+                <MoistureGauge moisture={isOffline ? 0 : field.moisture} threshold={field.baselineThreshold} status={recommendation.status} plotName={field.name} />
+                <div className={`rounded-lg border p-4 ${styles.bg} ${styles.border}`}>
+                  <p className="text-[11px] font-semibold text-[#64748b]">{recommendation.ruleLabel}</p>
+                  <p className="mt-1 text-sm font-semibold text-[#0f172a]">{recommendation.explanation}</p>
+                  <p className="mt-2.5 text-xs text-[#0f172a]/85"><strong>Next step:</strong> {recommendation.nextStep}</p>
                 </div>
-                <div>
-                  <dt className="text-[11px] text-[#64748b]">Threshold</dt>
-                  <dd className="mt-0.5 font-mono text-base font-bold text-[#0f172a] tabular-nums">
-                    {threshold}%
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[11px] text-[#64748b]">24h Rain Forecast</dt>
-                  <dd className="mt-0.5 font-mono text-base font-bold text-[#0f172a] tabular-nums">
-                    {rainfallForecast} mm
-                  </dd>
-                </div>
-              </dl>
-
-              <div className="mt-4">
-                <p className="text-xs font-semibold text-[#0f172a]">
-                  Recommendation Explanation ({recommendation.status})
-                </p>
-                <p className="mt-1 text-sm text-[#64748b] leading-relaxed">
-                  {recommendation.explanation}
-                </p>
               </div>
-
-              <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5">
-                <p className="text-xs font-semibold text-[#064e3b]">
-                  Farmer Retains Final Authority
-                </p>
-                <p className="mt-1 text-xs text-[#064e3b]/90 leading-relaxed">
-                  ARVUM is strictly a decision-support tool and never autonomously initiates irrigation. Confirming here only records your decision in this prototype — no physical pump or irrigation valve is connected.
-                </p>
+              <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4 space-y-1.5">
+                  <h3 className="font-bold text-[#0f172a] mb-2">Soil Profile</h3>
+                  <div className="flex justify-between"><span className="text-[#64748b]">Soil Type</span><span className="font-medium">{field.soilType}</span></div>
+                  <div className="flex justify-between"><span className="text-[#64748b]">Soil pH</span><span className="font-mono">{field.soilPh !== null ? `${field.soilPh} (${classifySoilPh(field.soilPh)})` : 'Not specified'}</span></div>
+                  <div className="flex justify-between gap-2"><span className="text-[#64748b]">Drainage</span><span className="text-right">{field.drainageNotes || '—'}</span></div>
+                  <div className="flex justify-between gap-2"><span className="text-[#64748b]">Organic Matter</span><span className="text-right">{field.organicMatterNotes || '—'}</span></div>
+                </div>
+                <div className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4 space-y-1.5">
+                  <h3 className="font-bold text-[#0f172a] mb-2">Weather & Source</h3>
+                  <div className="flex justify-between"><span className="text-[#64748b]">24h Rain Forecast</span><span className="font-mono font-semibold">{weather.rainfallMm} mm</span></div>
+                  <div className="flex justify-between"><span className="text-[#64748b]">Conditions</span><span>{weather.conditions} ({weather.temperatureC}°C)</span></div>
+                  <div className="flex justify-between"><span className="text-[#64748b]">Assigned Source</span><span>{field.dataSource} ({field.esp32Pin})</span></div>
+                  <div className="flex justify-between"><span className="text-[#64748b]">Sensor Status</span><span className="font-semibold">{effStatus}</span></div>
+                </div>
               </div>
-
-              <div className="mt-6 flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={onDismiss}
-                  className="rounded-lg border border-[#e2e8f0] bg-white px-4 py-2.5 text-sm font-semibold text-[#0f172a] hover:bg-[#f1f5f9] transition-colors"
-                >
-                  Dismiss
-                </button>
-                <button
-                  type="button"
-                  onClick={onConfirm}
-                  disabled={isReviewBlocked}
-                  className="rounded-lg bg-[#064e3b] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#053f30] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                >
-                  Confirm Irrigation
-                </button>
+              <div className="mt-5 pt-4 border-t border-[#e2e8f0]">
+                <MoistureHistoryChart history={field.history} currentMoisture={isOffline ? 0 : field.moisture} threshold={field.baselineThreshold} plotName={field.name} />
+              </div>
+              <div className="mt-5 pt-4 border-t border-[#e2e8f0] flex justify-end gap-2.5">
+                <button type="button" onClick={onClose} className="rounded-lg border border-[#e2e8f0] bg-white px-4 py-2 text-xs font-semibold">Close</button>
+                {recommendation.status === 'IRRIGATE' && (
+                  <button type="button" onClick={() => { onClose(); onOpenApproval(field.id); }} className="rounded-lg bg-[#064e3b] px-4 py-2 text-xs font-semibold text-white">Review & Authorise</button>
+                )}
               </div>
             </div>
           </div>
         );
       }
 
-      function DecisionRulesCard() {
-        const rules = [
-          { order: 'Rule 1', title: 'Sensor integrity check', condition: 'moisture ≤ 5% or ≥ 95%', outcome: 'REVIEW', tone: 'text-amber-800 bg-amber-50 border-amber-200' },
-          { order: 'Rule 2', title: 'Rainfall forecast override', condition: 'rainfallForecast ≥ 5 mm', outcome: 'WAIT', tone: 'text-blue-900 bg-blue-50 border-blue-200' },
-          { order: 'Rule 3', title: 'Below baseline threshold', condition: 'moisture ≤ cropThreshold', outcome: 'IRRIGATE', tone: 'text-[#064e3b] bg-emerald-50 border-emerald-200' },
-          { order: 'Rule 4', title: 'Adequate soil moisture', condition: 'otherwise', outcome: 'WAIT', tone: 'text-blue-900 bg-blue-50 border-blue-200' },
-        ];
+      function FarmerApprovalModal({ open, field, weather, recommendation, dataSourceTag, onApprove, onDismiss, onClose }) {
+        if (!open || !field || !recommendation) return null;
         return (
-          <section aria-labelledby="decision-rules-heading" className="rounded-xl border border-[#e2e8f0] bg-white p-5 sm:p-6">
-            <div className="pb-3 border-b border-[#e2e8f0]">
-              <h2 id="decision-rules-heading" className="font-display text-base font-bold text-[#0f172a]">
-                Deterministic Rule Priority
-              </h2>
-              <p className="mt-0.5 text-xs text-[#64748b]">
-                evaluatePlotRecommendation(moisture, cropThreshold, rainfallForecast) runs strictly in order — no black-box AI model.
-              </p>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0f172a]/50 p-4 backdrop-blur-[2px]" role="dialog" aria-modal="true" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+            <div className="w-full max-w-lg rounded-xl border border-[#e2e8f0] bg-white p-6 shadow-xl">
+              <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#e2e8f0]">
+                <div>
+                  <p className="text-xs font-medium text-[#064e3b]">Farmer Decision Review · {dataSourceTag}</p>
+                  <h2 className="mt-1 font-display text-xl font-bold text-[#0f172a]">{field.name}</h2>
+                </div>
+                <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-1.5 text-[#64748b] hover:bg-[#f1f5f9]">✕</button>
+              </div>
+              <dl className="mt-4 grid grid-cols-3 gap-3 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] p-3.5">
+                <div><dt className="text-[11px] text-[#64748b]">Moisture</dt><dd className="mt-0.5 font-mono text-base font-bold tabular-nums">{field.moisture}%</dd></div>
+                <div><dt className="text-[11px] text-[#64748b]">Threshold</dt><dd className="mt-0.5 font-mono text-base font-bold tabular-nums">{field.baselineThreshold}%</dd></div>
+                <div><dt className="text-[11px] text-[#64748b]">24h Rain</dt><dd className="mt-0.5 font-mono text-base font-bold tabular-nums">{weather.rainfallMm} mm</dd></div>
+              </dl>
+              <p className="mt-4 text-sm text-[#64748b] leading-relaxed">{recommendation.explanation}</p>
+              <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-[#064e3b]">
+                <strong>Farmer Retains Final Authority:</strong> Confirming records your decision in the Advisory History log. No physical pump is connected.
+              </div>
+              <div className="mt-6 flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5">
+                <button type="button" onClick={onDismiss} className="rounded-lg border border-[#e2e8f0] bg-white px-4 py-2.5 text-sm font-semibold">Dismiss Recommendation</button>
+                <button type="button" onClick={onApprove} disabled={recommendation.status === 'REVIEW'} className="rounded-lg bg-[#064e3b] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">Approve Irrigation</button>
+              </div>
             </div>
-            <ol className="mt-3 divide-y divide-[#e2e8f0]">
-              {rules.map((rule) => (
-                <li key={rule.order} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#0f172a]">{rule.order} · {rule.title}</p>
-                    <p className="font-mono text-[11px] text-[#64748b] mt-0.5">{rule.condition}</p>
-                  </div>
-                  <span className={`rounded-md border px-2 py-0.5 font-display text-[11px] font-bold tracking-wide whitespace-nowrap shrink-0 ${rule.tone}`}>
-                    {rule.outcome}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          </section>
-        );
-      }
-
-      function SystemIntegrityPanel({ items }) {
-        return (
-          <section
-            aria-labelledby="system-integrity-heading"
-            className="rounded-xl border border-[#e2e8f0] bg-white p-5 sm:p-6 h-full flex flex-col"
-          >
-            <div className="pb-4 border-b border-[#e2e8f0]">
-              <h2 id="system-integrity-heading" className="font-display text-lg font-bold text-[#0f172a]">
-                System Data Integrity
-              </h2>
-              <p className="mt-1 text-xs text-[#64748b]">
-                Transparent origin and connectivity status for every component in this prototype.
-              </p>
-            </div>
-            <div className="overflow-x-auto flex-1 flex flex-col justify-center">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-[#e2e8f0]">
-                    <th scope="col" className="py-2.5 pr-4 text-xs font-semibold text-[#64748b]">
-                      System Component
-                    </th>
-                    <th scope="col" className="py-2.5 px-3 text-xs font-semibold text-[#64748b]">
-                      Status
-                    </th>
-                    <th scope="col" className="py-2.5 pl-3 text-xs font-semibold text-[#64748b] hidden sm:table-cell">
-                      Notes
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#e2e8f0]">
-                  {items.map((item) => {
-                    const style = getIntegrityStatusClasses(item.status);
-                    return (
-                      <tr key={item.id} className="hover:bg-[#f8fafc] transition-colors">
-                        <td className="py-2.5 pr-4 text-sm font-medium text-[#0f172a]">
-                          {item.component}
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap">
-                          <span className={`inline-flex items-center gap-2 text-xs font-semibold ${style.text}`}>
-                            <span className={`inline-block h-2 w-2 rounded-full ${style.dot}`} aria-hidden="true" />
-                            <span>{item.status}</span>
-                          </span>
-                        </td>
-                        <td className="py-2.5 pl-3 text-xs text-[#64748b] hidden sm:table-cell">
-                          {item.detail}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
+          </div>
         );
       }
 
       /* =========================================================================
-       * 4. APPLICATION STATE & ROOT MOUNT
+       * 5. ROOT APPLICATION & localStorage PERSISTENCE
        * ========================================================================= */
-      const INITIAL_FAULT = { active: false, type: 'NONE', simulatedValue: null };
-      const INITIAL_APPROVAL = { status: 'NONE', updatedAt: null };
-      const [PLOT_A, PLOT_B] = INITIAL_PLOTS;
+      function loadInitialState() {
+        try {
+          const raw = window.localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object' && Array.isArray(parsed.fields)) {
+              return {
+                farm: parsed.farm || null,
+                fields: parsed.fields,
+                systemMode: parsed.systemMode === 'manual' || parsed.systemMode === 'live' ? parsed.systemMode : 'simulation',
+                weatherPreset: parsed.weatherPreset === 'drizzle' || parsed.weatherPreset === 'heavy_rain' ? parsed.weatherPreset : 'dry',
+                historyLog: Array.isArray(parsed.historyLog) ? parsed.historyLog : [],
+              };
+            }
+          }
+        } catch (err) {
+          // Ignore malformed localStorage
+        }
+        return { farm: null, fields: [], systemMode: 'simulation', weatherPreset: 'dry', historyLog: [] };
+      }
 
       function App() {
+        const [store, setStore] = useState(loadInitialState);
+        const [activeTab, setActiveTab] = useState('overview');
+        const [drawerOpen, setDrawerOpen] = useState(false);
         const [currentTime, setCurrentTime] = useState(() => new Date());
-        const [controlsExpanded, setControlsExpanded] = useState(false);
+        const [detailFieldId, setDetailFieldId] = useState(null);
+        const [approvalFieldId, setApprovalFieldId] = useState(null);
 
-        const [plotAMoisture, setPlotAMoisture] = useState(PLOT_A.defaultMoisture);
-        const [plotBMoisture, setPlotBMoisture] = useState(PLOT_B.defaultMoisture);
-        const [plotAThreshold, setPlotAThreshold] = useState(PLOT_A.defaultThreshold);
-        const [plotBThreshold, setPlotBThreshold] = useState(PLOT_B.defaultThreshold);
-        const [rainfallForecast, setRainfallForecast] = useState(0);
-
-        const [plotAFault, setPlotAFault] = useState(INITIAL_FAULT);
-        const [plotBFault, setPlotBFault] = useState(INITIAL_FAULT);
-
-        const [plotATimestamp, setPlotATimestamp] = useState(() => formatReadingTimestamp(new Date()));
-        const [plotBTimestamp, setPlotBTimestamp] = useState(() => formatReadingTimestamp(new Date()));
-
-        const [plotAApproval, setPlotAApproval] = useState(INITIAL_APPROVAL);
-        const [plotBApproval, setPlotBApproval] = useState(INITIAL_APPROVAL);
-        const [reviewPlotId, setReviewPlotId] = useState(null);
+        useEffect(() => {
+          try {
+            window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+          } catch (err) {
+            // Ignore quota errors
+          }
+        }, [store]);
 
         useEffect(() => {
           const timer = window.setInterval(() => setCurrentTime(new Date()), 1000);
           return () => window.clearInterval(timer);
         }, []);
 
-        const effectiveA = getEffectiveMoisture(plotAMoisture, plotAFault);
-        const effectiveB = getEffectiveMoisture(plotBMoisture, plotBFault);
+        const weather = WEATHER_PRESETS[store.weatherPreset];
 
-        const recommendationA = useMemo(
-          () => evaluatePlotRecommendation(effectiveA, plotAThreshold, rainfallForecast),
-          [effectiveA, plotAThreshold, rainfallForecast]
+        const evaluations = useMemo(() => {
+          const map = {};
+          for (const field of store.fields) {
+            map[field.id] = evaluateFieldRecommendation({
+              moisture: field.moisture,
+              threshold: field.baselineThreshold,
+              rainfallMm: weather.rainfallMm,
+              sensorStatus: getEffectiveSensorStatus(field, store.systemMode),
+            });
+          }
+          return map;
+        }, [store.fields, store.systemMode, weather.rainfallMm]);
+
+        const summary = useMemo(
+          () => calculateFarmSummary(store.fields, store.fields.map((f) => evaluations[f.id])),
+          [store.fields, evaluations]
         );
-        const recommendationB = useMemo(
-          () => evaluatePlotRecommendation(effectiveB, plotBThreshold, rainfallForecast),
-          [effectiveB, plotBThreshold, rainfallForecast]
-        );
-        const weather = useMemo(() => getSimulatedWeather(rainfallForecast), [rainfallForecast]);
-        const overview = useMemo(
-          () =>
-            calculateOverviewMetrics(
-              [effectiveA, effectiveB],
-              [recommendationA.status, recommendationB.status]
+
+        const handleCompleteOnboarding = (farm, loadSampleFields) => {
+          setStore({
+            farm,
+            fields: loadSampleFields ? createInitialDemoFields() : [],
+            systemMode: 'simulation',
+            weatherPreset: 'dry',
+            historyLog: loadSampleFields ? createInitialSeedLog() : [],
+          });
+          setActiveTab('overview');
+        };
+
+        const handleResetWorkspace = () => {
+          try { window.localStorage.removeItem(STORAGE_KEY); } catch (err) {}
+          setStore({ farm: null, fields: [], systemMode: 'simulation', weatherPreset: 'dry', historyLog: [] });
+          setDetailFieldId(null);
+          setApprovalFieldId(null);
+          setDrawerOpen(false);
+          setActiveTab('overview');
+        };
+
+        const handleSaveField = (field, isNew) => {
+          setStore((prev) => {
+            const nextFields = isNew ? [...prev.fields, field] : prev.fields.map((f) => (f.id === field.id ? field : f));
+            const nextLog = isNew
+              ? [
+                  createAuditEntry({
+                    field,
+                    rainfallMm: WEATHER_PRESETS[prev.weatherPreset].rainfallMm,
+                    recommendation: evaluateFieldRecommendation({
+                      moisture: field.moisture,
+                      threshold: field.baselineThreshold,
+                      rainfallMm: WEATHER_PRESETS[prev.weatherPreset].rainfallMm,
+                      sensorStatus: getEffectiveSensorStatus(field, prev.systemMode),
+                    }).status,
+                    farmerAction: 'Pending',
+                    dataSourceTag: getDataSourceTag(field.dataSource, prev.systemMode),
+                    effectiveMoisture: field.moisture,
+                    note: 'New field registered in Field Manager.',
+                  }),
+                  ...prev.historyLog,
+                ]
+              : prev.historyLog;
+            return { ...prev, fields: nextFields, historyLog: nextLog };
+          });
+        };
+
+        const handleDeleteField = (fieldId) => {
+          setStore((prev) => ({ ...prev, fields: prev.fields.filter((f) => f.id !== fieldId) }));
+          if (detailFieldId === fieldId) setDetailFieldId(null);
+          if (approvalFieldId === fieldId) setApprovalFieldId(null);
+        };
+
+        const clearApprovals = (fields) =>
+          fields.map((f) => ({ ...f, approvalAction: 'Pending', approvalTimestamp: null, approvalSnapshotKey: null }));
+
+        const handleModeChange = (mode) => {
+          setStore((prev) => ({ ...prev, systemMode: mode, fields: clearApprovals(prev.fields) }));
+          setApprovalFieldId(null);
+        };
+
+        const handleWeatherChange = (preset) => {
+          setStore((prev) => ({ ...prev, weatherPreset: preset, fields: clearApprovals(prev.fields) }));
+          setApprovalFieldId(null);
+        };
+
+        const handleMoistureChange = (fieldId, moisture) => {
+          const ts = formatReadingTime(new Date());
+          setStore((prev) => ({
+            ...prev,
+            fields: prev.fields.map((f) =>
+              f.id === fieldId ? { ...f, moisture, lastUpdated: ts, approvalAction: 'Pending', approvalTimestamp: null, approvalSnapshotKey: null } : f
             ),
-          [effectiveA, effectiveB, recommendationA.status, recommendationB.status]
-        );
+          }));
+          if (approvalFieldId === fieldId) setApprovalFieldId(null);
+        };
 
-        const irrigateCount =
-          (recommendationA.status === 'IRRIGATE' ? 1 : 0) +
-          (recommendationB.status === 'IRRIGATE' ? 1 : 0);
-        const reviewCount =
-          (recommendationA.status === 'REVIEW' ? 1 : 0) +
-          (recommendationB.status === 'REVIEW' ? 1 : 0);
-
-        const integrityItems = useMemo(
-          () =>
-            buildSystemIntegrityItems(
-              plotAFault.active || recommendationA.status === 'REVIEW',
-              plotBFault.active || recommendationB.status === 'REVIEW'
+        const handleToggleFault = (fieldId) => {
+          const ts = formatReadingTime(new Date());
+          setStore((prev) => ({
+            ...prev,
+            fields: prev.fields.map((f) =>
+              f.id === fieldId
+                ? { ...f, sensorStatus: f.sensorStatus === 'fault' ? 'nominal' : 'fault', lastUpdated: ts, approvalAction: 'Pending', approvalTimestamp: null, approvalSnapshotKey: null }
+                : f
             ),
-          [plotAFault.active, plotBFault.active, recommendationA.status, recommendationB.status]
-        );
-
-        const handlePlotAMoistureChange = (val) => {
-          setPlotAMoisture(val);
-          setPlotATimestamp(formatReadingTimestamp(new Date()));
-          setPlotAApproval(INITIAL_APPROVAL);
-          if (reviewPlotId === 'plot-a') setReviewPlotId(null);
+          }));
+          if (approvalFieldId === fieldId) setApprovalFieldId(null);
         };
 
-        const handlePlotBMoistureChange = (val) => {
-          setPlotBMoisture(val);
-          setPlotBTimestamp(formatReadingTimestamp(new Date()));
-          setPlotBApproval(INITIAL_APPROVAL);
-          if (reviewPlotId === 'plot-b') setReviewPlotId(null);
+        const handleResetReadings = () => {
+          const defaults = createInitialDemoFields();
+          const ts = formatReadingTime(new Date());
+          setStore((prev) => ({
+            ...prev,
+            weatherPreset: 'dry',
+            fields: prev.fields.map((f) => {
+              const match = defaults.find((d) => d.id === f.id);
+              return { ...f, moisture: match ? match.moisture : 34, sensorStatus: 'nominal', lastUpdated: ts, approvalAction: 'Pending', approvalTimestamp: null, approvalSnapshotKey: null };
+            }),
+          }));
+          setApprovalFieldId(null);
         };
 
-        const handlePlotAThresholdChange = (val) => {
-          setPlotAThreshold(val);
-          setPlotAApproval(INITIAL_APPROVAL);
-          if (reviewPlotId === 'plot-a') setReviewPlotId(null);
+        const handleFarmerDecision = (action) => {
+          if (!approvalFieldId) return;
+          const field = store.fields.find((f) => f.id === approvalFieldId);
+          if (!field) return;
+          const evalRes = evaluations[field.id];
+          const effSensor = getEffectiveSensorStatus(field, store.systemMode);
+          if (action === 'Approved' && evalRes.status === 'REVIEW') return;
+          const entry = createAuditEntry({
+            field,
+            rainfallMm: weather.rainfallMm,
+            recommendation: evalRes.status,
+            farmerAction: action,
+            dataSourceTag: getDataSourceTag(field.dataSource, store.systemMode),
+            effectiveMoisture: effSensor === 'offline' ? null : field.moisture,
+            note: action === 'Approved' ? 'Farmer approved irrigation (demo only — no physical pump connected).' : 'Farmer dismissed irrigation recommendation.',
+          });
+          setStore((prev) => ({
+            ...prev,
+            fields: prev.fields.map((f) =>
+              f.id === field.id
+                ? { ...f, approvalAction: action, approvalTimestamp: formatReadingTime(new Date()), approvalSnapshotKey: buildSnapshotKey(field.moisture, field.baselineThreshold, weather.rainfallMm, effSensor) }
+                : f
+            ),
+            historyLog: [entry, ...prev.historyLog],
+          }));
+          setApprovalFieldId(null);
         };
 
-        const handlePlotBThresholdChange = (val) => {
-          setPlotBThreshold(val);
-          setPlotBApproval(INITIAL_APPROVAL);
-          if (reviewPlotId === 'plot-b') setReviewPlotId(null);
-        };
+        if (!store.farm) return <FarmOnboarding onComplete={handleCompleteOnboarding} />;
 
-        const handleRainfallChange = (val) => {
-          setRainfallForecast(val);
-          setPlotAApproval(INITIAL_APPROVAL);
-          setPlotBApproval(INITIAL_APPROVAL);
-          setReviewPlotId(null);
-        };
-
-        const handleSimulateFault = (plotId, type) => {
-          const faultObj = { active: true, type, simulatedValue: FAULT_PRESETS[type].value };
-          const ts = formatReadingTimestamp(new Date());
-          if (plotId === 'plot-a') {
-            setPlotAFault(faultObj);
-            setPlotATimestamp(ts);
-            setPlotAApproval(INITIAL_APPROVAL);
-          } else {
-            setPlotBFault(faultObj);
-            setPlotBTimestamp(ts);
-            setPlotBApproval(INITIAL_APPROVAL);
-          }
-          if (reviewPlotId === plotId) setReviewPlotId(null);
-        };
-
-        const handleClearFault = (plotId) => {
-          const ts = formatReadingTimestamp(new Date());
-          if (plotId === 'plot-a') {
-            setPlotAFault(INITIAL_FAULT);
-            setPlotATimestamp(ts);
-            setPlotAApproval(INITIAL_APPROVAL);
-          } else {
-            setPlotBFault(INITIAL_FAULT);
-            setPlotBTimestamp(ts);
-            setPlotBApproval(INITIAL_APPROVAL);
-          }
-        };
-
-        const handleResetAll = () => {
-          const ts = formatReadingTimestamp(new Date());
-          setPlotAMoisture(PLOT_A.defaultMoisture);
-          setPlotBMoisture(PLOT_B.defaultMoisture);
-          setPlotAThreshold(PLOT_A.defaultThreshold);
-          setPlotBThreshold(PLOT_B.defaultThreshold);
-          setRainfallForecast(0);
-          setPlotAFault(INITIAL_FAULT);
-          setPlotBFault(INITIAL_FAULT);
-          setPlotAApproval(INITIAL_APPROVAL);
-          setPlotBApproval(INITIAL_APPROVAL);
-          setPlotATimestamp(ts);
-          setPlotBTimestamp(ts);
-          setReviewPlotId(null);
-        };
-
-        const handleConfirmApproval = () => {
-          const ts = formatReadingTimestamp(new Date());
-          if (reviewPlotId === 'plot-a' && recommendationA.status === 'IRRIGATE') {
-            setPlotAApproval({ status: 'AUTHORISED', updatedAt: ts });
-          } else if (reviewPlotId === 'plot-b' && recommendationB.status === 'IRRIGATE') {
-            setPlotBApproval({ status: 'AUTHORISED', updatedAt: ts });
-          }
-          setReviewPlotId(null);
-        };
-
-        const handleDismissApproval = () => {
-          const ts = formatReadingTimestamp(new Date());
-          if (reviewPlotId === 'plot-a') {
-            setPlotAApproval({ status: 'DISMISSED', updatedAt: ts });
-          } else if (reviewPlotId === 'plot-b') {
-            setPlotBApproval({ status: 'DISMISSED', updatedAt: ts });
-          }
-          setReviewPlotId(null);
-        };
-
-        const activeModalPlot =
-          reviewPlotId === 'plot-a' ? PLOT_A : reviewPlotId === 'plot-b' ? PLOT_B : null;
-        const activeModalMoisture = reviewPlotId === 'plot-a' ? effectiveA : effectiveB;
-        const activeModalThreshold =
-          reviewPlotId === 'plot-a' ? plotAThreshold : plotBThreshold;
-        const activeModalRecommendation =
-          reviewPlotId === 'plot-a'
-            ? recommendationA
-            : reviewPlotId === 'plot-b'
-            ? recommendationB
-            : null;
+        const detailField = detailFieldId ? store.fields.find((f) => f.id === detailFieldId) || null : null;
+        const approvalField = approvalFieldId ? store.fields.find((f) => f.id === approvalFieldId) || null : null;
 
         return (
           <div className="min-h-screen bg-[#f8fafc] text-[#0f172a] flex flex-col">
-            <Header currentTime={currentTime} />
-
-            <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-              <OverviewMetrics
-                monitoredPlots={overview.monitoredPlots}
-                averageMoisture={overview.averageMoisture}
-                weather={weather}
-                attentionCount={overview.attentionCount}
-                irrigateCount={irrigateCount}
-                reviewCount={reviewCount}
-              />
-
-              <DemoControls
-                expanded={controlsExpanded}
-                onToggleExpanded={() => setControlsExpanded((prev) => !prev)}
-                plotAMoisture={plotAMoisture}
-                plotBMoisture={plotBMoisture}
-                rainfallForecast={rainfallForecast}
-                plotAFault={plotAFault}
-                plotBFault={plotBFault}
-                onPlotAMoistureChange={handlePlotAMoistureChange}
-                onPlotBMoistureChange={handlePlotBMoistureChange}
-                onRainfallChange={handleRainfallChange}
-                onSimulateFault={handleSimulateFault}
-                onClearFault={handleClearFault}
-                onResetAll={handleResetAll}
-              />
-
-              <section aria-label="Plot monitoring" className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-                <PlotCard
-                  plot={PLOT_A}
-                  effectiveMoisture={effectiveA}
-                  threshold={plotAThreshold}
-                  lastUpdated={plotATimestamp}
-                  recommendation={recommendationA}
-                  faultState={plotAFault}
-                  approval={plotAApproval}
-                  onThresholdChange={handlePlotAThresholdChange}
-                  onOpenReview={() => setReviewPlotId('plot-a')}
-                  onClearFault={() => handleClearFault('plot-a')}
+            <TopNav
+              farm={store.farm}
+              fieldCount={store.fields.length}
+              activeTab={activeTab}
+              systemMode={store.systemMode}
+              currentTime={currentTime}
+              drawerOpen={drawerOpen}
+              onSelectTab={setActiveTab}
+              onToggleDrawer={() => setDrawerOpen((p) => !p)}
+            />
+            <main className="mx-auto w-full max-w-[1320px] flex-1 px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+              {drawerOpen && activeTab !== 'hardware' && (
+                <SimulationPanel
+                  compact
+                  fields={store.fields}
+                  systemMode={store.systemMode}
+                  weatherPreset={store.weatherPreset}
+                  onModeChange={handleModeChange}
+                  onWeatherChange={handleWeatherChange}
+                  onMoistureChange={handleMoistureChange}
+                  onToggleFault={handleToggleFault}
+                  onResetReadings={handleResetReadings}
                 />
-                <PlotCard
-                  plot={PLOT_B}
-                  effectiveMoisture={effectiveB}
-                  threshold={plotBThreshold}
-                  lastUpdated={plotBTimestamp}
-                  recommendation={recommendationB}
-                  faultState={plotBFault}
-                  approval={plotBApproval}
-                  onThresholdChange={handlePlotBThresholdChange}
-                  onOpenReview={() => setReviewPlotId('plot-b')}
-                  onClearFault={() => handleClearFault('plot-b')}
+              )}
+              {activeTab === 'overview' && (
+                <OverviewTab
+                  fields={store.fields}
+                  evaluations={evaluations}
+                  summary={summary}
+                  weather={weather}
+                  systemMode={store.systemMode}
+                  onSelectField={setDetailFieldId}
+                  onOpenApproval={setApprovalFieldId}
+                  onOpenAddField={() => setActiveTab('fields')}
                 />
-              </section>
-
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-                <div className="flex flex-col gap-5">
-                  <WeatherPanel weather={weather} />
-                  <DecisionRulesCard />
-                </div>
-                <SystemIntegrityPanel items={integrityItems} />
-              </div>
+              )}
+              {activeTab === 'fields' && <FieldManager fields={store.fields} onSaveField={handleSaveField} onDeleteField={handleDeleteField} />}
+              {activeTab === 'hardware' && (
+                <SimulationPanel
+                  fields={store.fields}
+                  systemMode={store.systemMode}
+                  weatherPreset={store.weatherPreset}
+                  onModeChange={handleModeChange}
+                  onWeatherChange={handleWeatherChange}
+                  onMoistureChange={handleMoistureChange}
+                  onToggleFault={handleToggleFault}
+                  onResetReadings={handleResetReadings}
+                />
+              )}
+              {activeTab === 'history' && <AdvisoryHistoryTab entries={store.historyLog} />}
+              {activeTab === 'settings' && (
+                <FarmSettings
+                  farm={store.farm}
+                  onSaveFarm={(updated) => setStore((prev) => ({ ...prev, farm: updated }))}
+                  onResetWorkspace={handleResetWorkspace}
+                />
+              )}
             </main>
-
             <footer className="mt-6 border-t border-[#e2e8f0] bg-white">
-              <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-[#64748b]">
-                <p>
-                  ARVUM Prototype Demonstration · Farmer-controlled decision support only. No physical sensors, weather APIs, or irrigation pumps are connected. Requires internet access to load CDN libraries.
-                </p>
-                <p className="whitespace-nowrap">Nashik, Maharashtra, India</p>
+              <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-[#64748b]">
+                <p>ARVUM 2.0 Prototype · Farmer-controlled decision support persisted in localStorage. Requires internet access to load CDN scripts.</p>
+                <p className="whitespace-nowrap">{store.farm.district}, {store.farm.state}, {store.farm.country}</p>
               </div>
             </footer>
-
+            <FieldDetailModal
+              field={detailField}
+              recommendation={detailField ? evaluations[detailField.id] : null}
+              weather={weather}
+              systemMode={store.systemMode}
+              onClose={() => setDetailFieldId(null)}
+              onOpenApproval={setApprovalFieldId}
+            />
             <FarmerApprovalModal
-              open={reviewPlotId !== null}
-              plot={activeModalPlot}
-              effectiveMoisture={activeModalMoisture}
-              threshold={activeModalThreshold}
-              rainfallForecast={rainfallForecast}
-              recommendation={activeModalRecommendation}
-              onConfirm={handleConfirmApproval}
-              onDismiss={handleDismissApproval}
-              onClose={() => setReviewPlotId(null)}
+              open={approvalField !== null}
+              field={approvalField}
+              weather={weather}
+              recommendation={approvalField ? evaluations[approvalField.id] : null}
+              dataSourceTag={approvalField ? getDataSourceTag(approvalField.dataSource, store.systemMode) : null}
+              onApprove={() => handleFarmerDecision('Approved')}
+              onDismiss={() => handleFarmerDecision('Dismissed')}
+              onClose={() => setApprovalFieldId(null)}
             />
           </div>
         );
       }
 
-      const root = ReactDOM.createRoot(document.getElementById('root'));
-      root.render(<App />);
+      ReactDOM.createRoot(document.getElementById('root')).render(<App />);
     </script>
   </body>
 </html>

@@ -1,110 +1,137 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  evaluatePlotRecommendation,
-  calculateOverviewMetrics,
-  buildSystemIntegrityItems,
-  getEffectiveMoisture,
+  evaluateFieldRecommendation,
+  classifySoilPh,
+  calculateFarmSummary,
+  convertAreaToHectares,
+  getDataSourceTag,
+  getEffectiveSensorStatus,
+  buildSnapshotKey,
 } from './recommendation';
+import { createInitialDemoFields } from '../data/simulationData';
 
-test('Rule 1: Sensor integrity overrides rainfall and moisture threshold', () => {
-  const lowFault = evaluatePlotRecommendation(5, 30, 10);
-  assert.equal(lowFault.status, 'REVIEW');
-  assert.equal(lowFault.triggeredRule, 1);
-  assert.equal(
-    lowFault.explanation,
-    'Sensor integrity anomaly. Verify the reading before making an irrigation decision.'
-  );
+test('Rule 1: Sensor anomaly and offline status return REVIEW ahead of rain and moisture', () => {
+  const low = evaluateFieldRecommendation({
+    moisture: 5,
+    threshold: 30,
+    rainfallMm: 12,
+    sensorStatus: 'nominal',
+  });
+  assert.equal(low.status, 'REVIEW');
+  assert.equal(low.explanation, 'Sensor anomaly detected; inspect hardware or soil contact');
 
-  const veryLowFault = evaluatePlotRecommendation(0, 30, 0);
-  assert.equal(veryLowFault.status, 'REVIEW');
+  const high = evaluateFieldRecommendation({
+    moisture: 95,
+    threshold: 30,
+    rainfallMm: 0,
+    sensorStatus: 'nominal',
+  });
+  assert.equal(high.status, 'REVIEW');
 
-  const highFault = evaluatePlotRecommendation(95, 30, 0);
-  assert.equal(highFault.status, 'REVIEW');
-  assert.equal(highFault.triggeredRule, 1);
+  const fault = evaluateFieldRecommendation({
+    moisture: 40,
+    threshold: 30,
+    rainfallMm: 0,
+    sensorStatus: 'fault',
+  });
+  assert.equal(fault.status, 'REVIEW');
 
-  const veryHighFault = evaluatePlotRecommendation(100, 35, 10);
-  assert.equal(veryHighFault.status, 'REVIEW');
+  const offline = evaluateFieldRecommendation({
+    moisture: 25,
+    threshold: 30,
+    rainfallMm: 0,
+    sensorStatus: 'offline',
+  });
+  assert.equal(offline.status, 'REVIEW');
+  assert.match(offline.explanation, /offline/i);
 });
 
-test('Rule 2: Rainfall forecast >= 5 mm returns WAIT even when soil is dry', () => {
-  const rainAtBoundary = evaluatePlotRecommendation(18, 30, 5);
-  assert.equal(rainAtBoundary.status, 'WAIT');
-  assert.equal(rainAtBoundary.triggeredRule, 2);
-  assert.equal(
-    rainAtBoundary.explanation,
-    'Rainfall is forecast. Consider delaying irrigation to avoid unnecessary water application.'
-  );
-
-  const heavyRain = evaluatePlotRecommendation(20, 35, 10);
-  assert.equal(heavyRain.status, 'WAIT');
-  assert.equal(heavyRain.triggeredRule, 2);
+test('Rule 2: Rainfall >= 5.0 mm returns WAIT even when moisture is below threshold', () => {
+  const res = evaluateFieldRecommendation({
+    moisture: 18,
+    threshold: 35,
+    rainfallMm: 5.0,
+    sensorStatus: 'nominal',
+  });
+  assert.equal(res.status, 'WAIT');
+  assert.equal(res.explanation, 'Imminent rainfall expected within 24h; postpone irrigation');
 });
 
-test('Rule 3: Moisture at or below threshold returns IRRIGATE when rain < 5 mm', () => {
-  const belowThreshold = evaluatePlotRecommendation(26, 30, 0);
-  assert.equal(belowThreshold.status, 'IRRIGATE');
-  assert.equal(belowThreshold.triggeredRule, 3);
-  assert.equal(
-    belowThreshold.explanation,
-    'Soil moisture is at or below the demonstration management threshold. Review the field conditions and consider irrigation.'
-  );
-
-  const exactThresholdWithLightRain = evaluatePlotRecommendation(30, 30, 2);
-  assert.equal(exactThresholdWithLightRain.status, 'IRRIGATE');
-  assert.equal(exactThresholdWithLightRain.triggeredRule, 3);
+test('Rule 3: Moisture <= threshold returns IRRIGATE when rain < 5 mm and sensor nominal', () => {
+  const res = evaluateFieldRecommendation({
+    moisture: 30,
+    threshold: 30,
+    rainfallMm: 2.5,
+    sensorStatus: 'nominal',
+  });
+  assert.equal(res.status, 'IRRIGATE');
+  assert.equal(res.explanation, 'Moisture below management threshold for current growth stage');
 });
 
-test('Rule 4: Moisture above threshold returns WAIT', () => {
-  const adequate = evaluatePlotRecommendation(42, 35, 0);
-  assert.equal(adequate.status, 'WAIT');
-  assert.equal(adequate.triggeredRule, 4);
-  assert.equal(
-    adequate.explanation,
-    'Soil moisture is above the demonstration management threshold.'
-  );
-
-  const boundaryAboveLow = evaluatePlotRecommendation(6, 5, 0);
-  assert.equal(boundaryAboveLow.status, 'WAIT');
-  const boundaryBelowHigh = evaluatePlotRecommendation(94, 30, 0);
-  assert.equal(boundaryBelowHigh.status, 'WAIT');
+test('Rule 4: Moisture > threshold returns WAIT', () => {
+  const res = evaluateFieldRecommendation({
+    moisture: 44,
+    threshold: 38,
+    rainfallMm: 0,
+    sensorStatus: 'nominal',
+  });
+  assert.equal(res.status, 'WAIT');
+  assert.equal(res.explanation, 'Root zone moisture currently adequate');
 });
 
-test('Overview metrics calculate average moisture and attention count accurately', () => {
-  const metrics = calculateOverviewMetrics([26, 42], ['IRRIGATE', 'WAIT']);
-  assert.equal(metrics.monitoredPlots, 2);
-  assert.equal(metrics.averageMoisture, 34);
-  assert.equal(metrics.attentionCount, 1);
-
-  const bothAttention = calculateOverviewMetrics([2, 20], ['REVIEW', 'IRRIGATE']);
-  assert.equal(bothAttention.averageMoisture, 11);
-  assert.equal(bothAttention.attentionCount, 2);
-
-  const noneAttention = calculateOverviewMetrics([40, 50], ['WAIT', 'WAIT']);
-  assert.equal(noneAttention.averageMoisture, 45);
-  assert.equal(noneAttention.attentionCount, 0);
+test('Soil pH classification covers Acidic, Neutral, Alkaline, and Not specified', () => {
+  assert.equal(classifySoilPh(6.4), 'Acidic');
+  assert.equal(classifySoilPh(6.5), 'Neutral');
+  assert.equal(classifySoilPh(7.0), 'Neutral');
+  assert.equal(classifySoilPh(7.5), 'Neutral');
+  assert.equal(classifySoilPh(7.6), 'Alkaline');
+  assert.equal(classifySoilPh(null), 'Not specified');
 });
 
-test('Fault state overrides slider reading without mutating slider value', () => {
-  assert.equal(
-    getEffectiveMoisture(26, { active: false, type: 'NONE', simulatedValue: null }),
-    26
+test('Area conversion and farm KPI summary calculate accurately across mixed units', () => {
+  const fields = createInitialDemoFields();
+  fields.push({
+    ...fields[0],
+    id: 'fld-acres',
+    name: 'Test Acres Plot',
+    areaValue: 2.47105,
+    areaUnit: 'Acres',
+    moisture: 2,
+  });
+
+  const evals = fields.map((f) =>
+    evaluateFieldRecommendation({
+      moisture: f.moisture,
+      threshold: f.baselineThreshold,
+      rainfallMm: 0,
+      sensorStatus: f.sensorStatus,
+    })
   );
-  assert.equal(
-    getEffectiveMoisture(26, { active: true, type: 'LOW_ANOMALY', simulatedValue: 2 }),
-    2
-  );
+
+  const summary = calculateFarmSummary(fields, evals);
+  assert.equal(summary.fieldsMonitored, 4);
+  assert.equal(summary.irrigateCount, 1);
+  assert.equal(summary.waitCount, 2);
+  assert.equal(summary.reviewCount, 1);
+  assert.ok(Math.abs(summary.totalAreaHectares - 5.5) < 0.02);
+  assert.ok(Math.abs(convertAreaToHectares(1, 'Acres') - 0.404686) < 1e-6);
 });
 
-test('System integrity items never claim Connected and reflect sensor faults', () => {
-  const normal = buildSystemIntegrityItems(false, false);
-  assert.equal(normal.length, 7);
-  assert.equal(normal.some((item) => item.status === 'Connected'), false);
-  assert.equal(normal.find((item) => item.id === 'moisture-a')?.status, 'Simulated');
-  assert.equal(normal.find((item) => item.id === 'esp32')?.status, 'Not connected');
-  assert.equal(normal.find((item) => item.id === 'pump')?.status, 'Not connected');
+test('Data source tags and live ESP32 offline status remain truthful', () => {
+  const fields = createInitialDemoFields();
+  const espField = { ...fields[0], dataSource: 'Live ESP32 Pin' as const };
+  assert.equal(getDataSourceTag(espField.dataSource, 'simulation'), '[SIMULATED]');
+  assert.equal(getDataSourceTag(espField.dataSource, 'manual'), '[MANUAL ENTRY]');
+  assert.equal(getDataSourceTag(espField.dataSource, 'live'), '[LIVE SENSOR]');
+  assert.equal(getEffectiveSensorStatus(espField, 'live'), 'offline');
+  assert.equal(getEffectiveSensorStatus(espField, 'simulation'), 'nominal');
+});
 
-  const faulted = buildSystemIntegrityItems(true, false);
-  assert.equal(faulted.find((item) => item.id === 'moisture-a')?.status, 'Fault');
-  assert.equal(faulted.find((item) => item.id === 'moisture-b')?.status, 'Simulated');
+test('Snapshot key changes whenever moisture, threshold, rain, or sensor status changes', () => {
+  const a = buildSnapshotKey(24, 30, 0, 'nominal');
+  assert.notEqual(a, buildSnapshotKey(25, 30, 0, 'nominal'));
+  assert.notEqual(a, buildSnapshotKey(24, 32, 0, 'nominal'));
+  assert.notEqual(a, buildSnapshotKey(24, 30, 2.5, 'nominal'));
+  assert.notEqual(a, buildSnapshotKey(24, 30, 0, 'fault'));
 });
