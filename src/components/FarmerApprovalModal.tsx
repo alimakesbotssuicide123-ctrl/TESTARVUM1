@@ -84,28 +84,30 @@ export const FarmerApprovalModal: React.FC<FarmerApprovalModalProps> = ({
 
         <dl className="mt-4 grid grid-cols-3 gap-3 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] p-3.5">
           <div>
-            <dt className="text-[11px] text-[#64748b]">Moisture</dt>
+            <dt className="text-[11px] text-[#64748b]">Moisture (AWC Depl.)</dt>
             <dd className="mt-0.5 font-mono text-base font-bold text-[#0f172a] tabular-nums">
-              {field.moisture}%
+              {field.moisture}% ({recommendation.diagnostics.soilIntelligence.depletionPctOfAWC}%)
             </dd>
           </div>
           <div>
-            <dt className="text-[11px] text-[#64748b]">Baseline Threshold</dt>
+            <dt className="text-[11px] text-[#64748b]">MAD Trigger (Demo)</dt>
             <dd className="mt-0.5 font-mono text-base font-bold text-[#0f172a] tabular-nums">
-              {field.baselineThreshold}%
+              {recommendation.diagnostics.cropIntelligence.madTargetPct}%
             </dd>
           </div>
           <div>
-            <dt className="text-[11px] text-[#64748b]">24h Rain</dt>
+            <dt className="text-[11px] text-[#64748b]">24h Rain (Eff.)</dt>
             <dd className="mt-0.5 font-mono text-base font-bold text-[#0f172a] tabular-nums">
-              {weather.rainfallMm} mm
+              {weather.weatherAvailable
+                ? `${weather.rainfallMm} (${recommendation.diagnostics.weatherIntelligence.effectiveRainfallMm} mm)`
+                : 'Unavailable'}
             </dd>
           </div>
         </dl>
 
         <div className="mt-4">
           <p className="text-xs font-semibold text-[#0f172a]">
-            Recommendation Rationale ({recommendation.status})
+            Recommendation Rationale ({recommendation.status}) · {recommendation.diagnostics.dataIntegrity.dataConfidenceLabel}
           </p>
           <p className="mt-1 text-sm text-[#64748b] leading-relaxed">
             {recommendation.explanation}

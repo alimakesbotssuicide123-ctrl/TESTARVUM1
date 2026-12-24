@@ -113,7 +113,7 @@ export const AdvisoryHistoryTab: React.FC<AdvisoryHistoryTabProps> = ({ entries 
                         <p className="text-[11px] text-[#64748b]">{entry.note}</p>
                       </td>
                       <td className="py-3 px-3 font-mono text-xs text-[#0f172a] tabular-nums whitespace-nowrap">
-                        {entry.moisturePct === null ? 'Offline' : `${entry.moisturePct}%`} · {entry.rainfallMm} mm
+                        {entry.moisturePct === null ? 'Offline' : `${entry.moisturePct}%`} · {entry.rainfallMm === null ? 'Weather N/A' : `${entry.rainfallMm} mm`}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <span className={`rounded-md border px-2 py-0.5 font-display text-[11px] font-bold tracking-wide ${st.badgeBg}`}>

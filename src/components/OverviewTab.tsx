@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   FieldRecord,
   RecommendationResult,
@@ -7,10 +7,10 @@ import {
 } from '../types/arvum';
 import {
   classifySoilPh,
-  getDataSourceTag,
   getEffectiveSensorStatus,
   getStatusStyles,
 } from '../utils/recommendation';
+import { EvaluationRationalePanel } from './EvaluationRationalePanel';
 
 interface OverviewTabProps {
   fields: FieldRecord[];
@@ -39,6 +39,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   onOpenApproval,
   onOpenAddField,
 }) => {
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  const toggleRationale = (fieldId: string) => {
+    setExpandedIds((prev) => ({ ...prev, [fieldId]: !prev[fieldId] }));
+  };
+
   return (
     <div className="space-y-5">
       {/* 5 Summary KPI Cards */}
@@ -63,7 +69,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             {summary.fieldsMonitored}
           </p>
           <p className="mt-1 text-[11px] text-[#64748b]">
-            Rain (24h): {weather.rainfallMm} mm
+            Rain (24h): {weather.weatherAvailable ? `${weather.rainfallMm} mm` : 'Unavailable'}
           </p>
         </div>
 
@@ -97,7 +103,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           >
             {summary.reviewCount}
           </p>
-          <p className="mt-1 text-[11px] text-amber-900/80">Sensor check / offline</p>
+          <p className="mt-1 text-[11px] text-amber-900/80">Sensor / ADC / calibration</p>
         </div>
       </section>
 
@@ -105,15 +111,27 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e2e8f0] bg-white px-4 py-3 text-xs">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="font-semibold text-[#064e3b]">{weather.stationLabel}</span>
-          <span className="text-[#0f172a] font-mono tabular-nums">
-            {weather.temperatureC}°C · {weather.humidityPct}% RH · {weather.windSpeedKmh} km/h
-          </span>
-          <span className={`font-mono font-semibold tabular-nums ${weather.rainfallMm >= 5 ? 'text-blue-700' : 'text-[#0f172a]'}`}>
-            24h Rain: {weather.rainfallMm} mm ({weather.conditions})
-          </span>
+          {weather.weatherAvailable ? (
+            <>
+              <span className="text-[#0f172a] font-mono tabular-nums">
+                {weather.temperatureC}°C · {weather.humidityPct}% RH · {weather.windSpeedKmh} km/h
+              </span>
+              <span
+                className={`font-mono font-semibold tabular-nums ${
+                  (weather.rainfallMm ?? 0) >= 5 ? 'text-blue-700' : 'text-[#0f172a]'
+                }`}
+              >
+                24h Rain: {weather.rainfallMm} mm ({weather.conditions})
+              </span>
+            </>
+          ) : (
+            <span className="font-semibold text-amber-800">
+              Incomplete Weather Data — Conservative soil-only fallback active
+            </span>
+          )}
         </div>
         <span className="text-[11px] text-[#64748b]">
-          Demonstration Baseline Thresholds · No live weather API connected
+          [Demonstration Benchmark - Pending Field Calibration] · FAO-56 conceptual structure
         </span>
       </div>
 
@@ -137,16 +155,17 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       ) : (
         <section
           aria-label="Registered fields"
-          className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-stretch"
+          className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-start"
         >
           {fields.map((field) => {
             const evalRes = evaluations[field.id];
             const styles = getStatusStyles(evalRes.status);
             const effSensorStatus = getEffectiveSensorStatus(field, systemMode);
             const isOffline = effSensorStatus === 'offline';
-            const tag = getDataSourceTag(field.dataSource, systemMode);
             const phClass = classifySoilPh(field.soilPh);
+            const { soilIntelligence, cropIntelligence, dataIntegrity } = evalRes.diagnostics;
             const barWidth = isOffline ? 0 : Math.max(0, Math.min(100, field.moisture));
+            const isExpanded = Boolean(expandedIds[field.id]);
 
             return (
               <article
@@ -178,13 +197,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
                 {/* Metadata row */}
                 <div className="mt-3 min-h-[34px] flex flex-wrap content-start items-center gap-x-2 gap-y-0.5 text-[11px] text-[#64748b]">
-                  <span>{field.growthStage}</span>
+                  <span>{cropIntelligence.stageDisplayLabel}</span>
                   <span aria-hidden="true">·</span>
                   <span>{field.soilType}</span>
                   {field.soilPh !== null && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">
+                      <span className="font-mono tabular-nums" title="Diagnostic only — never triggers irrigation">
                         pH {field.soilPh} ({phClass})
                       </span>
                     </>
@@ -202,9 +221,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 <div className="mt-4 pt-3.5 border-t border-[#e2e8f0]">
                   <div className="flex items-baseline justify-between gap-2 mb-1.5">
                     <span className="text-xs font-medium text-[#0f172a]">
-                      Soil Moisture{' '}
+                      Moisture VWC{' '}
                       <span className="font-mono text-[10px] font-semibold text-[#64748b]">
-                        {tag}
+                        {dataIntegrity.dataConfidenceLabel}
                       </span>
                     </span>
                     <span className="font-display text-xl font-bold text-[#0f172a] tabular-nums">
@@ -222,17 +241,20 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                     />
                     <div
                       className="absolute -top-1 bottom-[-4px] w-0.5 bg-[#0f172a]"
-                      style={{ left: `${field.baselineThreshold}%` }}
-                      title={`Demonstration Baseline Threshold: ${field.baselineThreshold}%`}
+                      style={{ left: `${soilIntelligence.fcPct}%` }}
+                      title={`Provisional Field Capacity (FC): ${soilIntelligence.fcPct}%`}
                     />
                   </div>
                   <div className="mt-1.5 flex items-center justify-between text-[11px] text-[#64748b]">
-                    <span>Baseline threshold: {field.baselineThreshold}%</span>
+                    <span className="font-mono tabular-nums">
+                      FC {soilIntelligence.fcPct}% · PWP {soilIntelligence.pwpPct}% · Depl.{' '}
+                      {isOffline ? '—' : `${soilIntelligence.depletionPctOfAWC}%`}
+                    </span>
                     <span className="font-mono tabular-nums">{field.lastUpdated}</span>
                   </div>
                 </div>
 
-                {/* Rationale Box */}
+                {/* Core Rationale Box */}
                 <div className={`mt-3.5 rounded-lg border p-3 text-xs leading-relaxed ${styles.bg} ${styles.border} ${styles.text}`}>
                   <p className="font-medium text-[#0f172a]">{evalRes.explanation}</p>
                   {field.approvalAction === 'Approved' && evalRes.status === 'IRRIGATE' && (
@@ -244,6 +266,26 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                     <p className="mt-1.5 font-semibold text-[#0f172a]">
                       Recommendation Dismissed by Farmer
                     </p>
+                  )}
+                </div>
+
+                {/* Expandable Evaluation Rationale Toggle */}
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleRationale(field.id)}
+                    aria-expanded={isExpanded}
+                    className="flex w-full items-center justify-between rounded-md border border-[#e2e8f0] bg-[#f8fafc] px-2.5 py-1.5 text-[11px] font-semibold text-[#064e3b] hover:bg-[#f1f5f9] transition-colors"
+                  >
+                    <span>Evaluation Rationale</span>
+                    <span aria-hidden="true" className="font-mono">
+                      {isExpanded ? '−' : '+'}
+                    </span>
+                  </button>
+                  {isExpanded && (
+                    <div className="mt-2">
+                      <EvaluationRationalePanel recommendation={evalRes} compact />
+                    </div>
                   )}
                 </div>
 

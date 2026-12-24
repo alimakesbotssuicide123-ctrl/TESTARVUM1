@@ -177,11 +177,11 @@ export const MoistureGauge: React.FC<MoistureGaugeProps> = ({
       <div className="mt-1 flex items-center gap-4 text-[11px] text-[#64748b]">
         <span className="inline-flex items-center gap-1.5">
           <span className="inline-block h-2.5 w-0.5 bg-[#0f172a]" aria-hidden="true" />
-          Baseline threshold ({clampedThreshold}%)
+          Field capacity ({clampedThreshold}%)
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="inline-block h-2.5 w-0.5 bg-amber-600/80" aria-hidden="true" />
-          Fault limits (≤5% / ≥95%)
+          Bounds (≤5% / ≥95%)
         </span>
       </div>
     </div>

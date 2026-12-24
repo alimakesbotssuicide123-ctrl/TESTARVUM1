@@ -11,6 +11,7 @@ import {
   getEffectiveSensorStatus,
   getStatusStyles,
 } from '../utils/recommendation';
+import { EvaluationRationalePanel } from './EvaluationRationalePanel';
 import { MoistureGauge } from './MoistureGauge';
 import { MoistureHistoryChart } from './MoistureHistoryChart';
 
@@ -50,6 +51,7 @@ export const FieldDetailModal: React.FC<FieldDetailModalProps> = ({
   const tag = getDataSourceTag(field.dataSource, systemMode);
   const effSensorStatus = getEffectiveSensorStatus(field, systemMode);
   const isOffline = effSensorStatus === 'offline';
+  const { soilIntelligence, dataIntegrity } = recommendation.diagnostics;
 
   return (
     <div
@@ -73,14 +75,14 @@ export const FieldDetailModal: React.FC<FieldDetailModalProps> = ({
                 {styles.label}
               </span>
               <span className="font-mono text-[11px] font-semibold text-[#64748b]">
-                {tag}
+                {dataIntegrity.dataConfidenceLabel} · {tag}
               </span>
             </div>
             <h2 id="field-detail-title" className="mt-1.5 font-display text-xl font-bold text-[#0f172a]">
               {field.name}
             </h2>
             <p className="text-xs text-[#64748b] mt-0.5">
-              {field.cropType} ({field.variety}) · {field.growthStage} · {field.irrigationMethod} Irrigation · {field.areaValue} {field.areaUnit}
+              {field.cropType} ({field.variety}) · {recommendation.diagnostics.cropIntelligence.stageDisplayLabel} · {field.irrigationMethod} Irrigation · {field.areaValue} {field.areaValue === 1 ? field.areaUnit.replace(/s$/, '') : field.areaUnit}
             </p>
           </div>
           <button
@@ -95,12 +97,12 @@ export const FieldDetailModal: React.FC<FieldDetailModalProps> = ({
           </button>
         </div>
 
-        {/* Gauge + Explanation */}
+        {/* Gauge + Next Step */}
         <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-5 items-center">
           <div className="flex justify-center">
             <MoistureGauge
               moisture={isOffline ? 0 : field.moisture}
-              threshold={field.baselineThreshold}
+              threshold={soilIntelligence.fcPct}
               status={recommendation.status}
               plotName={field.name}
             />
@@ -117,22 +119,26 @@ export const FieldDetailModal: React.FC<FieldDetailModalProps> = ({
               <strong className="font-semibold">Next step:</strong> {recommendation.nextStep}
             </p>
             <p className="mt-2 text-[11px] text-[#64748b]">
-              Demonstration Baseline Threshold: {field.baselineThreshold}% (not lab-validated).
+              Gauge tick indicates provisional Field Capacity ({soilIntelligence.fcPct}% VWC) for {field.soilType}.
             </p>
           </div>
         </div>
 
-        {/* Soil & Weather Inputs */}
+        {/* Full Explainable Evaluation Rationale */}
+        <div className="mt-5">
+          <h3 className="text-xs font-bold text-[#0f172a] mb-2">
+            Evaluation Rationale & Audit Diagnostics
+          </h3>
+          <EvaluationRationalePanel recommendation={recommendation} />
+        </div>
+
+        {/* Soil & Weather Notes */}
         <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4">
-            <h3 className="text-xs font-bold text-[#0f172a] mb-2">Soil Profile</h3>
+            <h3 className="text-xs font-bold text-[#0f172a] mb-2">Soil Profile Notes</h3>
             <dl className="space-y-1.5 text-xs">
               <div className="flex justify-between gap-2">
-                <dt className="text-[#64748b]">Soil Type</dt>
-                <dd className="font-medium text-[#0f172a]">{field.soilType}</dd>
-              </div>
-              <div className="flex justify-between gap-2">
-                <dt className="text-[#64748b]">Soil pH</dt>
+                <dt className="text-[#64748b]">Soil pH (diagnostic only)</dt>
                 <dd className="font-mono font-medium text-[#0f172a] tabular-nums">
                   {field.soilPh !== null ? `${field.soilPh} (${phClass})` : 'Not specified'}
                 </dd>
@@ -140,7 +146,7 @@ export const FieldDetailModal: React.FC<FieldDetailModalProps> = ({
               <div className="flex justify-between gap-2">
                 <dt className="text-[#64748b]">Drainage</dt>
                 <dd className="font-medium text-[#0f172a] text-right">
-                  {field.drainageNotes || '—'}
+                  {field.drainageNotes || soilIntelligence.drainageClass}
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
@@ -153,20 +159,8 @@ export const FieldDetailModal: React.FC<FieldDetailModalProps> = ({
           </div>
 
           <div className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4">
-            <h3 className="text-xs font-bold text-[#0f172a] mb-2">Weather & Source Inputs</h3>
+            <h3 className="text-xs font-bold text-[#0f172a] mb-2">Sensor & Source Metadata</h3>
             <dl className="space-y-1.5 text-xs">
-              <div className="flex justify-between gap-2">
-                <dt className="text-[#64748b]">Rain Forecast (24h)</dt>
-                <dd className="font-mono font-semibold text-[#0f172a] tabular-nums">
-                  {weather.rainfallMm} mm
-                </dd>
-              </div>
-              <div className="flex justify-between gap-2">
-                <dt className="text-[#64748b]">Conditions</dt>
-                <dd className="font-medium text-[#0f172a]">
-                  {weather.conditions} ({weather.temperatureC}°C)
-                </dd>
-              </div>
               <div className="flex justify-between gap-2">
                 <dt className="text-[#64748b]">Assigned Source</dt>
                 <dd className="font-medium text-[#0f172a]">
@@ -174,9 +168,15 @@ export const FieldDetailModal: React.FC<FieldDetailModalProps> = ({
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-[#64748b]">Sensor State</dt>
-                <dd className={`font-semibold ${effSensorStatus === 'nominal' ? 'text-[#064e3b]' : 'text-amber-800'}`}>
-                  {effSensorStatus === 'offline' ? 'Offline / Unpaired' : effSensorStatus === 'fault' ? 'Simulated Fault' : 'Nominal'}
+                <dt className="text-[#64748b]">ADC Value</dt>
+                <dd className="font-mono font-medium text-[#0f172a] tabular-nums">
+                  {dataIntegrity.adcValue === null ? 'Offline / Null' : `${dataIntegrity.adcValue} / 4095`}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#64748b]">Weather Feed</dt>
+                <dd className="font-medium text-[#0f172a]">
+                  {weather.weatherAvailable ? `${weather.conditions} (${weather.rainfallMm} mm)` : 'Incomplete / Unavailable'}
                 </dd>
               </div>
             </dl>
@@ -188,7 +188,7 @@ export const FieldDetailModal: React.FC<FieldDetailModalProps> = ({
           <MoistureHistoryChart
             history={field.history}
             currentMoisture={isOffline ? 0 : field.moisture}
-            threshold={field.baselineThreshold}
+            threshold={soilIntelligence.fcPct}
             plotName={field.name}
           />
         </div>

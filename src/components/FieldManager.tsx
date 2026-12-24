@@ -6,6 +6,7 @@ import {
   getSuggestedThreshold,
   GROWTH_STAGES,
   IRRIGATION_METHODS,
+  moistureToDemoAdc,
   SOIL_TYPES,
 } from '../data/simulationData';
 import {
@@ -41,6 +42,8 @@ interface FieldFormState {
   esp32Pin: string;
   baselineThreshold: string;
   moisture: string;
+  adcValue: string;
+  sensorCalibrated: boolean;
 }
 
 function emptyForm(): FieldFormState {
@@ -61,6 +64,8 @@ function emptyForm(): FieldFormState {
     esp32Pin: 'GPIO 33',
     baselineThreshold: String(getSuggestedThreshold('Grapes', 'Vegetative')),
     moisture: '34',
+    adcValue: '',
+    sensorCalibrated: true,
   };
 }
 
@@ -82,6 +87,8 @@ function fieldToForm(field: FieldRecord): FieldFormState {
     esp32Pin: field.esp32Pin,
     baselineThreshold: String(field.baselineThreshold),
     moisture: String(field.moisture),
+    adcValue: field.adcValue === null ? '' : String(field.adcValue),
+    sensorCalibrated: field.sensorCalibrated !== false,
   };
 }
 
@@ -150,8 +157,18 @@ export const FieldManager: React.FC<FieldManagerProps> = ({
       setError('Initial soil moisture must be between 0% and 100%.');
       return;
     }
+    const parsedAdc =
+      form.adcValue.trim() === '' ? null : parseInt(form.adcValue, 10);
+
     if (parsedPh !== null && (Number.isNaN(parsedPh) || parsedPh < 0 || parsedPh > 14)) {
       setError('Soil pH must be between 0.0 and 14.0 (or left blank).');
+      return;
+    }
+    if (
+      parsedAdc !== null &&
+      (Number.isNaN(parsedAdc) || parsedAdc < 0 || parsedAdc > 4095)
+    ) {
+      setError('ADC reading must be an integer between 0 and 4095 (or left blank).');
       return;
     }
 
@@ -183,6 +200,9 @@ export const FieldManager: React.FC<FieldManagerProps> = ({
       esp32Pin: form.esp32Pin.trim() || 'GPIO 33',
       baselineThreshold: Math.round(thresholdNum),
       moisture: finalMoisture,
+      adcValue:
+        parsedAdc === null ? moistureToDemoAdc(finalMoisture) : parsedAdc,
+      sensorCalibrated: form.sensorCalibrated,
       sensorStatus: existing ? existing.sensorStatus : 'nominal',
       lastUpdated: nowTime,
       history: existing
@@ -418,10 +438,13 @@ export const FieldManager: React.FC<FieldManagerProps> = ({
                     {phClass}
                   </span>
                 </div>
+                <p className="text-[10px] text-[#64748b] mt-0.5">
+                  Diagnostic only — never triggers irrigation
+                </p>
               </div>
               <div>
                 <label htmlFor="fld-threshold" className="block text-xs font-semibold text-[#0f172a] mb-1">
-                  MAD Threshold (%)
+                  MAD Target (% of AWC)
                 </label>
                 <input
                   id="fld-threshold"
@@ -432,11 +455,11 @@ export const FieldManager: React.FC<FieldManagerProps> = ({
                   onChange={(e) => setForm({ ...form, baselineThreshold: e.target.value })}
                   className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 font-mono text-sm tabular-nums text-[#0f172a]"
                 />
-                <p className="text-[10px] text-[#64748b] mt-0.5">Demonstration Baseline</p>
+                <p className="text-[10px] text-[#64748b] mt-0.5">Demonstration Benchmark</p>
               </div>
               <div>
                 <label htmlFor="fld-moisture" className="block text-xs font-semibold text-[#0f172a] mb-1">
-                  Current Moisture (%)
+                  Current Moisture (VWC %)
                 </label>
                 <input
                   id="fld-moisture"
@@ -500,18 +523,47 @@ export const FieldManager: React.FC<FieldManagerProps> = ({
               </div>
             </div>
 
-            <div>
-              <label htmlFor="fld-organic" className="block text-xs font-semibold text-[#0f172a] mb-1">
-                Organic Matter Notes (optional)
-              </label>
-              <input
-                id="fld-organic"
-                type="text"
-                value={form.organicMatterNotes}
-                onChange={(e) => setForm({ ...form, organicMatterNotes: e.target.value })}
-                placeholder="e.g., Compost applied pre-pruning, mulch cover"
-                className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-[#0f172a]"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-end">
+              <div>
+                <label htmlFor="fld-organic" className="block text-xs font-semibold text-[#0f172a] mb-1">
+                  Organic Matter Notes (optional)
+                </label>
+                <input
+                  id="fld-organic"
+                  type="text"
+                  value={form.organicMatterNotes}
+                  onChange={(e) => setForm({ ...form, organicMatterNotes: e.target.value })}
+                  placeholder="e.g., Compost applied pre-pruning, mulch cover"
+                  className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-[#0f172a]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 items-center">
+                <div>
+                  <label htmlFor="fld-adc" className="block text-xs font-semibold text-[#0f172a] mb-1">
+                    ADC (0–4095, opt.)
+                  </label>
+                  <input
+                    id="fld-adc"
+                    type="number"
+                    min="0"
+                    max="4095"
+                    placeholder="Auto"
+                    value={form.adcValue}
+                    onChange={(e) => setForm({ ...form, adcValue: e.target.value })}
+                    className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 font-mono text-xs tabular-nums text-[#0f172a]"
+                  />
+                </div>
+                <label className="flex items-center gap-2 pt-5 text-xs font-medium text-[#0f172a] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.sensorCalibrated}
+                    onChange={(e) => setForm({ ...form, sensorCalibrated: e.target.checked })}
+                    className="h-4 w-4 rounded border-[#cbd5e1] text-[#064e3b] focus:ring-[#10b981]"
+                  />
+                  <span>Sensor calibrated</span>
+                </label>
+              </div>
             </div>
 
             <div className="pt-3 border-t border-[#e2e8f0] flex justify-end gap-2.5">
