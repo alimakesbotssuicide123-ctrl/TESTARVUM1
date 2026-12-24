@@ -8,16 +8,20 @@ import { FieldManager } from './components/FieldManager';
 import { OverviewTab } from './components/OverviewTab';
 import { SimulationPanel } from './components/SimulationPanel';
 import { TopNav } from './components/TopNav';
+import { ValidationTestSuiteTab } from './components/ValidationTestSuiteTab';
 import {
   createContrastDemoFields,
   createInitialDemoFields,
   createInitialSeedLog,
+  DEFAULT_DRY_ADC,
+  DEFAULT_WET_ADC,
   moistureToDemoAdc,
   STORAGE_KEY,
   WEATHER_PRESETS,
 } from './data/simulationData';
 import {
   ArvumStoreState,
+  CalibrationStatus,
   EngineTestPresetId,
   FarmProfile,
   FieldRecord,
@@ -38,6 +42,18 @@ import {
 
 function normalizeField(raw: Partial<FieldRecord>, idx: number): FieldRecord {
   const moisture = typeof raw.moisture === 'number' && Number.isFinite(raw.moisture) ? raw.moisture : 30;
+  const derivedStatus: CalibrationStatus =
+    raw.calibrationStatus === 'UNCALIBRATED' ||
+    raw.calibrationStatus === 'CALIBRATION_IN_PROGRESS' ||
+    raw.calibrationStatus === 'CALIBRATED' ||
+    raw.calibrationStatus === 'SENSOR_FAULT'
+      ? raw.calibrationStatus
+      : raw.sensorStatus === 'fault'
+      ? 'SENSOR_FAULT'
+      : raw.sensorCalibrated === false
+      ? 'UNCALIBRATED'
+      : 'CALIBRATED';
+
   return {
     id: raw.id || `fld-migrated-${idx}`,
     name: raw.name || `Field ${idx + 1}`,
@@ -59,11 +75,27 @@ function normalizeField(raw: Partial<FieldRecord>, idx: number): FieldRecord {
         : 35,
     moisture,
     adcValue:
-      raw.adcValue !== undefined
-        ? raw.adcValue
-        : moistureToDemoAdc(moisture),
-    sensorCalibrated: raw.sensorCalibrated !== false,
-    sensorStatus: raw.sensorStatus === 'fault' || raw.sensorStatus === 'offline' ? raw.sensorStatus : 'nominal',
+      raw.adcValue !== undefined ? raw.adcValue : moistureToDemoAdc(moisture),
+    dryAdcRef:
+      raw.dryAdcRef !== undefined
+        ? raw.dryAdcRef
+        : derivedStatus === 'UNCALIBRATED'
+        ? null
+        : DEFAULT_DRY_ADC,
+    wetAdcRef:
+      raw.wetAdcRef !== undefined
+        ? raw.wetAdcRef
+        : derivedStatus === 'CALIBRATED'
+        ? DEFAULT_WET_ADC
+        : null,
+    calibrationStatus: derivedStatus,
+    sensorCalibrated: derivedStatus === 'CALIBRATED',
+    sensorStatus:
+      derivedStatus === 'SENSOR_FAULT'
+        ? 'fault'
+        : raw.sensorStatus === 'offline'
+        ? 'offline'
+        : 'nominal',
     lastUpdated: raw.lastUpdated || formatReadingTime(new Date()),
     history: Array.isArray(raw.history) && raw.history.length > 0
       ? raw.history
@@ -89,6 +121,7 @@ function loadInitialState(): ArvumStoreState {
       const parsed = JSON.parse(raw) as Partial<ArvumStoreState>;
       if (parsed && typeof parsed === 'object' && Array.isArray(parsed.fields)) {
         const validPreset: WeatherPreset =
+          parsed.weatherPreset === 'heatwave' ||
           parsed.weatherPreset === 'drizzle' ||
           parsed.weatherPreset === 'heavy_rain' ||
           parsed.weatherPreset === 'incomplete'
@@ -128,7 +161,6 @@ export default function App() {
   const [detailFieldId, setDetailFieldId] = useState<string | null>(null);
   const [approvalFieldId, setApprovalFieldId] = useState<string | null>(null);
 
-  // Persist entire state to window.localStorage
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
@@ -137,7 +169,6 @@ export default function App() {
     }
   }, [store]);
 
-  // Dynamic live clock
   useEffect(() => {
     const timer = window.setInterval(() => setCurrentTime(new Date()), 1000);
     return () => window.clearInterval(timer);
@@ -145,7 +176,6 @@ export default function App() {
 
   const weather = WEATHER_PRESETS[store.weatherPreset];
 
-  // ARVUM 2.1 Modular Evaluation Pipeline for every registered field
   const evaluations = useMemo<Record<string, RecommendationResult>>(() => {
     const map: Record<string, RecommendationResult> = {};
     for (const field of store.fields) {
@@ -163,7 +193,6 @@ export default function App() {
     [store.fields, evaluations]
   );
 
-  // Onboarding completion
   const handleCompleteOnboarding = (farm: FarmProfile, loadSampleFields: boolean) => {
     setStore({
       farm,
@@ -176,12 +205,10 @@ export default function App() {
     setActiveTab('overview');
   };
 
-  // Farm Settings save
   const handleSaveFarm = (updatedFarm: FarmProfile) => {
     setStore((prev) => ({ ...prev, farm: updatedFarm }));
   };
 
-  // Full workspace reset (returns to onboarding)
   const handleResetWorkspace = () => {
     try {
       window.localStorage.removeItem(STORAGE_KEY);
@@ -202,7 +229,6 @@ export default function App() {
     setActiveTab('overview');
   };
 
-  // Field Manager CRUD
   const handleSaveField = (field: FieldRecord, isNew: boolean) => {
     setStore((prev) => {
       const nextFields = isNew
@@ -237,7 +263,6 @@ export default function App() {
     if (approvalFieldId === fieldId) setApprovalFieldId(null);
   };
 
-  // Hardware & Simulation controls
   const handleModeChange = (mode: SystemMode) => {
     setStore((prev) => ({
       ...prev,
@@ -277,7 +302,11 @@ export default function App() {
           ? {
               ...f,
               moisture,
-              adcValue: moistureToDemoAdc(moisture),
+              adcValue: moistureToDemoAdc(
+                moisture,
+                f.dryAdcRef ?? DEFAULT_DRY_ADC,
+                f.wetAdcRef ?? DEFAULT_WET_ADC
+              ),
               lastUpdated: ts,
               approvalAction: 'Pending',
               approvalTimestamp: null,
@@ -290,7 +319,7 @@ export default function App() {
     if (approvalFieldId === fieldId) setApprovalFieldId(null);
   };
 
-  const handleToggleFault = (fieldId: string) => {
+  const handleCalibrationChange = (fieldId: string, status: CalibrationStatus) => {
     const ts = formatReadingTime(new Date());
     setStore((prev) => ({
       ...prev,
@@ -298,29 +327,21 @@ export default function App() {
         f.id === fieldId
           ? {
               ...f,
-              sensorStatus: f.sensorStatus === 'fault' ? 'nominal' : 'fault',
-              adcValue: f.sensorStatus === 'fault' ? moistureToDemoAdc(f.moisture) : 0,
-              lastUpdated: ts,
-              approvalAction: 'Pending',
-              approvalTimestamp: null,
-              approvalSnapshotKey: null,
-            }
-          : f
-      ),
-    }));
-    setActiveTestPreset(null);
-    if (approvalFieldId === fieldId) setApprovalFieldId(null);
-  };
-
-  const handleToggleCalibration = (fieldId: string) => {
-    const ts = formatReadingTime(new Date());
-    setStore((prev) => ({
-      ...prev,
-      fields: prev.fields.map((f) =>
-        f.id === fieldId
-          ? {
-              ...f,
-              sensorCalibrated: !f.sensorCalibrated,
+              calibrationStatus: status,
+              sensorCalibrated: status === 'CALIBRATED',
+              sensorStatus: status === 'SENSOR_FAULT' ? 'fault' : 'nominal',
+              dryAdcRef:
+                status === 'UNCALIBRATED' ? null : f.dryAdcRef ?? DEFAULT_DRY_ADC,
+              wetAdcRef:
+                status === 'CALIBRATED' ? f.wetAdcRef ?? DEFAULT_WET_ADC : null,
+              adcValue:
+                status === 'SENSOR_FAULT'
+                  ? 18
+                  : moistureToDemoAdc(
+                      f.moisture,
+                      f.dryAdcRef ?? DEFAULT_DRY_ADC,
+                      f.wetAdcRef ?? DEFAULT_WET_ADC
+                    ),
               lastUpdated: ts,
               approvalAction: 'Pending',
               approvalTimestamp: null,
@@ -344,78 +365,73 @@ export default function App() {
     setApprovalFieldId(null);
   };
 
-  // Built-In Engine Test Suite (5 Judge Presets)
   const handleRunTestPreset = (presetId: EngineTestPresetId) => {
     const ts = formatReadingTime(new Date());
     setActiveTestPreset(presetId);
     setApprovalFieldId(null);
 
-    if (presetId === 'sensor_disconnected') {
+    if (presetId === 'sensor_uncalibrated') {
       const base = createInitialDemoFields();
       base[0] = {
         ...base[0],
-        moisture: 0,
-        adcValue: 0,
-        sensorStatus: 'fault',
-        sensorCalibrated: true,
+        calibrationStatus: 'UNCALIBRATED',
+        sensorCalibrated: false,
+        dryAdcRef: null,
+        wetAdcRef: null,
+        sensorStatus: 'nominal',
         lastUpdated: ts,
       };
-      setStore((prev) => ({
-        ...prev,
-        systemMode: 'simulation',
-        weatherPreset: 'dry',
-        fields: base,
-      }));
+      setStore((prev) => ({ ...prev, systemMode: 'simulation', weatherPreset: 'dry', fields: base }));
+      setActiveTab('overview');
+      return;
+    }
+
+    if (presetId === 'sensor_fault_adc') {
+      const base = createInitialDemoFields();
+      base[0] = {
+        ...base[0],
+        adcValue: 18,
+        calibrationStatus: 'SENSOR_FAULT',
+        sensorCalibrated: false,
+        sensorStatus: 'fault',
+        lastUpdated: ts,
+      };
+      setStore((prev) => ({ ...prev, systemMode: 'simulation', weatherPreset: 'dry', fields: base }));
       setActiveTab('overview');
       return;
     }
 
     if (presetId === 'severe_deficit_clay') {
       const base = createInitialDemoFields();
-      base[0] = {
-        ...base[0],
-        soilType: 'Clay/Vertisol',
+      setStore((prev) => ({ ...prev, systemMode: 'simulation', weatherPreset: 'dry', fields: base }));
+      setActiveTab('overview');
+      return;
+    }
+
+    if (presetId === 'high_etc_pre_stress') {
+      const base = createInitialDemoFields();
+      base[1] = {
+        ...base[1],
         cropType: 'Grapes',
         variety: 'Thompson Seedless',
-        growthStage: 'Vegetative',
+        growthStage: 'Flowering/Fruit Set',
+        soilType: 'Loamy',
+        moisture: 26,
+        adcValue: moistureToDemoAdc(26),
         baselineThreshold: 35,
-        moisture: 24,
-        adcValue: moistureToDemoAdc(24),
-        sensorStatus: 'nominal',
+        calibrationStatus: 'CALIBRATED',
         sensorCalibrated: true,
+        sensorStatus: 'nominal',
         lastUpdated: ts,
       };
-      setStore((prev) => ({
-        ...prev,
-        systemMode: 'simulation',
-        weatherPreset: 'dry',
-        fields: base,
-      }));
+      setStore((prev) => ({ ...prev, systemMode: 'simulation', weatherPreset: 'heatwave', fields: base }));
       setActiveTab('overview');
       return;
     }
 
     if (presetId === 'low_moisture_heavy_rain') {
       const base = createInitialDemoFields();
-      base[0] = {
-        ...base[0],
-        soilType: 'Clay/Vertisol',
-        cropType: 'Grapes',
-        variety: 'Thompson Seedless',
-        growthStage: 'Vegetative',
-        baselineThreshold: 35,
-        moisture: 24,
-        adcValue: moistureToDemoAdc(24),
-        sensorStatus: 'nominal',
-        sensorCalibrated: true,
-        lastUpdated: ts,
-      };
-      setStore((prev) => ({
-        ...prev,
-        systemMode: 'simulation',
-        weatherPreset: 'heavy_rain',
-        fields: base,
-      }));
+      setStore((prev) => ({ ...prev, systemMode: 'simulation', weatherPreset: 'heavy_rain', fields: base }));
       setActiveTab('overview');
       return;
     }
@@ -433,26 +449,11 @@ export default function App() {
 
     if (presetId === 'incomplete_weather') {
       const base = createInitialDemoFields();
-      base[0] = {
-        ...base[0],
-        soilType: 'Clay/Vertisol',
-        moisture: 24,
-        adcValue: moistureToDemoAdc(24),
-        sensorStatus: 'nominal',
-        sensorCalibrated: true,
-        lastUpdated: ts,
-      };
-      setStore((prev) => ({
-        ...prev,
-        systemMode: 'simulation',
-        weatherPreset: 'incomplete',
-        fields: base,
-      }));
+      setStore((prev) => ({ ...prev, systemMode: 'simulation', weatherPreset: 'incomplete', fields: base }));
       setActiveTab('overview');
     }
   };
 
-  // Farmer Approval / Dismissal -> Append to Immutable Audit Log
   const handleFarmerDecision = (action: 'Approved' | 'Dismissed') => {
     if (!approvalFieldId) return;
     const field = store.fields.find((f) => f.id === approvalFieldId);
@@ -468,7 +469,7 @@ export default function App() {
       weather.rainfallMm,
       effSensor,
       field.soilType,
-      field.sensorCalibrated
+      field.calibrationStatus
     );
     const ts = formatReadingTime(new Date());
 
@@ -537,8 +538,7 @@ export default function App() {
             onModeChange={handleModeChange}
             onWeatherChange={handleWeatherChange}
             onMoistureChange={handleMoistureChange}
-            onToggleFault={handleToggleFault}
-            onToggleCalibration={handleToggleCalibration}
+            onCalibrationChange={handleCalibrationChange}
             onRunTestPreset={handleRunTestPreset}
             onResetReadings={handleResetReadings}
           />
@@ -574,11 +574,14 @@ export default function App() {
             onModeChange={handleModeChange}
             onWeatherChange={handleWeatherChange}
             onMoistureChange={handleMoistureChange}
-            onToggleFault={handleToggleFault}
-            onToggleCalibration={handleToggleCalibration}
+            onCalibrationChange={handleCalibrationChange}
             onRunTestPreset={handleRunTestPreset}
             onResetReadings={handleResetReadings}
           />
+        )}
+
+        {activeTab === 'validation' && (
+          <ValidationTestSuiteTab onApplyPreset={handleRunTestPreset} />
         )}
 
         {activeTab === 'history' && (
@@ -597,7 +600,7 @@ export default function App() {
       <footer className="mt-6 border-t border-[#e2e8f0] bg-white">
         <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-[#64748b]">
           <p>
-            ARVUM 2.1 · Agricultural Intelligence Engine Prototype · Farmer-controlled decision support persisted in browser localStorage. Benchmarks are provisional (pending field calibration); no physical sensors, weather APIs, or pumps connected.
+            ARVUM 2.2 · Agricultural Logic Audit & Correction · Farmer-controlled decision support persisted in browser localStorage. Benchmarks labeled [FAO-56 Literature Derived], [Demonstration Benchmark], or [Provisional].
           </p>
           <p className="whitespace-nowrap">
             {store.farm.district}, {store.farm.state}, {store.farm.country}

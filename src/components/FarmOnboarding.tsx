@@ -79,7 +79,7 @@ export const FarmOnboarding: React.FC<FarmOnboardingProps> = ({ onComplete }) =>
             <div>
               <h1 className="font-display text-2xl font-bold tracking-tight text-[#0f172a] leading-tight flex items-baseline gap-1.5">
                 <span>ARVUM</span>
-                <span className="text-lg font-semibold text-[#064e3b] tracking-normal">2.1</span>
+                <span className="text-lg font-semibold text-[#064e3b] tracking-normal">2.2</span>
               </h1>
               <p className="text-xs text-[#64748b]">
                 Smarter irrigation. Stronger harvests. · Prototype Demonstration

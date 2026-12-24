@@ -10,16 +10,27 @@ import {
   IrrigationMethod,
   SoilBenchmark,
   SoilType,
+  VarietyProfile,
   WeatherPreset,
   WeatherState,
 } from '../types/arvum';
 
 export const STORAGE_KEY = 'arvum_v2_state';
 
-export const BENCHMARK_TAG =
-  '[Demonstration Benchmark - Pending Field Calibration]';
+export const BENCHMARK_DEMO_TAG = '[Demonstration Benchmark]' as const;
+export const BENCHMARK_FAO_TAG = '[FAO-56 Literature Derived]' as const;
+export const BENCHMARK_PROVISIONAL_TAG = '[Provisional]' as const;
+export const GENERAL_GRAPE_FALLBACK_LABEL =
+  '[General Grape Benchmark - Variety Specific Calibration Pending]';
 
-export const EFFECTIVE_RAIN_HOLD_THRESHOLD_MM = 4.0;
+export const EFFECTIVE_RAIN_HOLD_THRESHOLD_MM = 5.0;
+export const LIGHT_RAIN_IGNORE_THRESHOLD_MM = 2.0;
+export const HIGH_ETC_THRESHOLD_MM_DAY = 6.0;
+export const PRE_STRESS_MARGIN_PCT = 3;
+export const SENSOR_FAULT_LOW_ADC = 50;
+export const SENSOR_FAULT_HIGH_ADC = 4050;
+export const DEFAULT_DRY_ADC = 3400;
+export const DEFAULT_WET_ADC = 900;
 
 export const GROWTH_STAGES: GrowthStage[] = [
   'Initial',
@@ -51,9 +62,8 @@ export const DATA_SOURCES: DataSourceType[] = [
 export const AREA_UNITS: AreaUnit[] = ['Hectares', 'Acres'];
 
 /**
- * Structured Soil Texture Water Retention Benchmarks (VWC %)
- * Framework context: FAO-56 conceptual FC / PWP / AWC model.
- * Every value is a provisional demonstration benchmark pending field calibration.
+ * Soil Texture Water Retention & Infiltration Benchmarks
+ * Effective Rain = Total Rain × Infiltration Factor
  */
 export const SOIL_BENCHMARKS: Record<SoilType, SoilBenchmark> = {
   'Clay/Vertisol': {
@@ -62,10 +72,10 @@ export const SOIL_BENCHMARKS: Record<SoilType, SoilBenchmark> = {
     fcPct: 42,
     pwpPct: 22,
     awcPct: 20,
-    runoffFactor: 0.35,
+    infiltrationFactor: 0.65,
     drainageClass: 'Slow to Moderate',
-    benchmarkTag: BENCHMARK_TAG,
-    note: 'High water-holding capacity. 25% VWC retains only ~15% of AWC (severe deficit near wilting point).',
+    benchmarkTag: BENCHMARK_DEMO_TAG,
+    note: 'High water-holding capacity; lower infiltration (0.65) due to runoff on heavier clay.',
   },
   Loamy: {
     soilType: 'Loamy',
@@ -73,9 +83,9 @@ export const SOIL_BENCHMARKS: Record<SoilType, SoilBenchmark> = {
     fcPct: 32,
     pwpPct: 14,
     awcPct: 18,
-    runoffFactor: 0.22,
+    infiltrationFactor: 0.78,
     drainageClass: 'Well-drained',
-    benchmarkTag: BENCHMARK_TAG,
+    benchmarkTag: BENCHMARK_DEMO_TAG,
     note: 'Balanced retention and aeration suitable for drip-irrigated vineyards and orchards.',
   },
   Silty: {
@@ -84,9 +94,9 @@ export const SOIL_BENCHMARKS: Record<SoilType, SoilBenchmark> = {
     fcPct: 34,
     pwpPct: 15,
     awcPct: 19,
-    runoffFactor: 0.28,
+    infiltrationFactor: 0.72,
     drainageClass: 'Moderate',
-    benchmarkTag: BENCHMARK_TAG,
+    benchmarkTag: BENCHMARK_DEMO_TAG,
     note: 'Good available water capacity; monitor infiltration under heavy rainfall.',
   },
   Sandy: {
@@ -95,10 +105,10 @@ export const SOIL_BENCHMARKS: Record<SoilType, SoilBenchmark> = {
     fcPct: 18,
     pwpPct: 7,
     awcPct: 11,
-    runoffFactor: 0.12,
+    infiltrationFactor: 0.85,
     drainageClass: 'Rapid / Fast',
-    benchmarkTag: BENCHMARK_TAG,
-    note: 'Low retention and fast drainage. 25% VWC exceeds field capacity (adequate/wet).',
+    benchmarkTag: BENCHMARK_DEMO_TAG,
+    note: 'Low retention and rapid infiltration (0.85); 25% VWC exceeds field capacity.',
   },
   Mixed: {
     soilType: 'Mixed',
@@ -106,119 +116,226 @@ export const SOIL_BENCHMARKS: Record<SoilType, SoilBenchmark> = {
     fcPct: 30,
     pwpPct: 14,
     awcPct: 16,
-    runoffFactor: 0.24,
+    infiltrationFactor: 0.75,
     drainageClass: 'Moderate',
-    benchmarkTag: BENCHMARK_TAG,
+    benchmarkTag: BENCHMARK_PROVISIONAL_TAG,
     note: 'Provisional composite benchmark until a laboratory soil texture test is recorded.',
   },
 };
 
 /**
- * Structured Agronomic Parameter Benchmark Database
- * Embedded, transparent provisional ranges referencing FAO-56 concepts.
+ * Variety-Aware Crop Benchmark Database
+ * Explicitly differentiates Nashik Table Grapes ("Thompson Seedless")
+ * from generic/wine grapes, and labels every range honestly.
  */
+const THOMPSON_SEEDLESS_PROFILE: VarietyProfile = {
+  varietyName: 'Thompson Seedless',
+  profileLabel: 'Nashik Table Grape Profile [FAO-56 Literature Derived]',
+  canopyNote:
+    'Larger overhead/Y-trellis canopy and berry-bulking water demand compared with generic wine grapes.',
+  isVarietySpecific: true,
+  frameworkReference: 'FAO-56 Table Grape Adaptation · Nashik Region',
+  stages: {
+    Initial: {
+      stage: 'Initial',
+      displayLabel: 'Shoot Growth',
+      madMinPct: 30,
+      madMaxPct: 35,
+      madTargetPct: 35,
+      kcValue: 0.45,
+      kcMin: 0.4,
+      kcMax: 0.5,
+      benchmarkTag: BENCHMARK_FAO_TAG,
+    },
+    Vegetative: {
+      stage: 'Vegetative',
+      displayLabel: 'Vegetative Stage',
+      madMinPct: 30,
+      madMaxPct: 35,
+      madTargetPct: 35,
+      kcValue: 0.7,
+      kcMin: 0.6,
+      kcMax: 0.8,
+      benchmarkTag: BENCHMARK_FAO_TAG,
+    },
+    'Flowering/Fruit Set': {
+      stage: 'Flowering/Fruit Set',
+      displayLabel: 'Berry Bulking / Development',
+      madMinPct: 30,
+      madMaxPct: 40,
+      madTargetPct: 35,
+      kcValue: 0.9,
+      kcMin: 0.85,
+      kcMax: 0.95,
+      benchmarkTag: BENCHMARK_FAO_TAG,
+    },
+    Ripening: {
+      stage: 'Ripening',
+      displayLabel: 'Ripening / Harvest',
+      madMinPct: 20,
+      madMaxPct: 25,
+      madTargetPct: 25,
+      kcValue: 0.55,
+      kcMin: 0.45,
+      kcMax: 0.65,
+      benchmarkTag: BENCHMARK_FAO_TAG,
+    },
+  },
+};
+
+const WINE_GRAPE_PROFILE: VarietyProfile = {
+  varietyName: 'Cabernet Sauvignon',
+  profileLabel: 'Generic Wine Grape Profile [FAO-56 Literature Derived]',
+  canopyNote:
+    'Smaller vertical-shoot-positioned canopy; lower Kc values reflecting regulated deficit tolerance.',
+  isVarietySpecific: true,
+  frameworkReference: 'FAO-56 Wine Grape Baseline',
+  stages: {
+    Initial: {
+      stage: 'Initial',
+      displayLabel: 'Shoot Growth',
+      madMinPct: 35,
+      madMaxPct: 45,
+      madTargetPct: 40,
+      kcValue: 0.3,
+      kcMin: 0.25,
+      kcMax: 0.35,
+      benchmarkTag: BENCHMARK_FAO_TAG,
+    },
+    Vegetative: {
+      stage: 'Vegetative',
+      displayLabel: 'Vegetative Stage',
+      madMinPct: 35,
+      madMaxPct: 45,
+      madTargetPct: 40,
+      kcValue: 0.5,
+      kcMin: 0.45,
+      kcMax: 0.55,
+      benchmarkTag: BENCHMARK_FAO_TAG,
+    },
+    'Flowering/Fruit Set': {
+      stage: 'Flowering/Fruit Set',
+      displayLabel: 'Berry Development',
+      madMinPct: 40,
+      madMaxPct: 50,
+      madTargetPct: 45,
+      kcValue: 0.7,
+      kcMin: 0.65,
+      kcMax: 0.75,
+      benchmarkTag: BENCHMARK_FAO_TAG,
+    },
+    Ripening: {
+      stage: 'Ripening',
+      displayLabel: 'Veraison / Ripening',
+      madMinPct: 40,
+      madMaxPct: 50,
+      madTargetPct: 45,
+      kcValue: 0.45,
+      kcMin: 0.4,
+      kcMax: 0.5,
+      benchmarkTag: BENCHMARK_FAO_TAG,
+    },
+  },
+};
+
+const GENERIC_GRAPE_FALLBACK_PROFILE: VarietyProfile = {
+  varietyName: 'Generic Grape',
+  profileLabel: GENERAL_GRAPE_FALLBACK_LABEL,
+  canopyNote:
+    'Fallback general grape benchmark; record Thompson Seedless or perform local calibration for variety-specific Kc.',
+  isVarietySpecific: false,
+  frameworkReference: 'General Grape Fallback [Provisional]',
+  stages: {
+    Initial: {
+      stage: 'Initial',
+      displayLabel: 'Shoot Growth',
+      madMinPct: 30,
+      madMaxPct: 40,
+      madTargetPct: 35,
+      kcValue: 0.35,
+      kcMin: 0.3,
+      kcMax: 0.4,
+      benchmarkTag: BENCHMARK_PROVISIONAL_TAG,
+    },
+    Vegetative: {
+      stage: 'Vegetative',
+      displayLabel: 'Vegetative Stage',
+      madMinPct: 35,
+      madMaxPct: 45,
+      madTargetPct: 40,
+      kcValue: 0.55,
+      kcMin: 0.45,
+      kcMax: 0.65,
+      benchmarkTag: BENCHMARK_PROVISIONAL_TAG,
+    },
+    'Flowering/Fruit Set': {
+      stage: 'Flowering/Fruit Set',
+      displayLabel: 'Berry Development',
+      madMinPct: 35,
+      madMaxPct: 45,
+      madTargetPct: 40,
+      kcValue: 0.72,
+      kcMin: 0.65,
+      kcMax: 0.8,
+      benchmarkTag: BENCHMARK_PROVISIONAL_TAG,
+    },
+    Ripening: {
+      stage: 'Ripening',
+      displayLabel: 'Ripening / Harvest',
+      madMinPct: 30,
+      madMaxPct: 40,
+      madTargetPct: 35,
+      kcValue: 0.48,
+      kcMin: 0.4,
+      kcMax: 0.55,
+      benchmarkTag: BENCHMARK_PROVISIONAL_TAG,
+    },
+  },
+};
+
 export const CROP_BENCHMARKS: Record<string, CropBenchmark> = {
   Grapes: {
     cropType: 'Grapes',
     region: 'Nashik Region (Maharashtra)',
     defaultVariety: 'Thompson Seedless',
-    frameworkReference: 'FAO-56 Conceptual Structure · Provisional Demonstration Ranges',
-    stages: {
-      Initial: {
-        stage: 'Initial',
-        displayLabel: 'Shoot Growth',
-        madMinPct: 30,
-        madMaxPct: 35,
-        madTargetPct: 35,
-        kcMin: 0.3,
-        kcMax: 0.45,
-        provisionalVwcThreshold: 35,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      Vegetative: {
-        stage: 'Vegetative',
-        displayLabel: 'Vegetative Stage',
-        madMinPct: 30,
-        madMaxPct: 35,
-        madTargetPct: 35,
-        kcMin: 0.4,
-        kcMax: 0.6,
-        provisionalVwcThreshold: 35,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      'Flowering/Fruit Set': {
-        stage: 'Flowering/Fruit Set',
-        displayLabel: 'Berry Development Stage',
-        madMinPct: 35,
-        madMaxPct: 40,
-        madTargetPct: 40,
-        kcMin: 0.7,
-        kcMax: 0.85,
-        provisionalVwcThreshold: 34,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      Ripening: {
-        stage: 'Ripening',
-        displayLabel: 'Ripening / Harvest Stage',
-        madMinPct: 20,
-        madMaxPct: 25,
-        madTargetPct: 25,
-        kcMin: 0.45,
-        kcMax: 0.55,
-        provisionalVwcThreshold: 37,
-        benchmarkTag: BENCHMARK_TAG,
-      },
+    generalFallbackLabel: GENERAL_GRAPE_FALLBACK_LABEL,
+    varieties: {
+      'Thompson Seedless': THOMPSON_SEEDLESS_PROFILE,
+      'Cabernet Sauvignon': WINE_GRAPE_PROFILE,
     },
+    genericProfile: GENERIC_GRAPE_FALLBACK_PROFILE,
   },
   Pomegranate: {
     cropType: 'Pomegranate',
     region: 'Nashik Region (Maharashtra)',
     defaultVariety: 'Bhagwa',
-    frameworkReference: 'FAO-56 Conceptual Structure · Provisional Demonstration Ranges',
-    stages: {
-      Initial: {
-        stage: 'Initial',
-        displayLabel: 'New Flush / Initial',
-        madMinPct: 35,
-        madMaxPct: 40,
-        madTargetPct: 40,
-        kcMin: 0.4,
-        kcMax: 0.5,
-        provisionalVwcThreshold: 34,
-        benchmarkTag: BENCHMARK_TAG,
+    generalFallbackLabel: '[Demonstration Benchmark - Pomegranate Generic]',
+    varieties: {
+      Bhagwa: {
+        varietyName: 'Bhagwa',
+        profileLabel: 'Bhagwa Orchard Profile [Demonstration Benchmark]',
+        canopyNote: 'Moderate evergreen shrub canopy managed with drip emitters.',
+        isVarietySpecific: true,
+        frameworkReference: 'Demonstration Adaptation · FAO-56 Structure',
+        stages: {
+          Initial: { stage: 'Initial', displayLabel: 'New Flush / Initial', madMinPct: 35, madMaxPct: 40, madTargetPct: 40, kcValue: 0.45, kcMin: 0.4, kcMax: 0.5, benchmarkTag: BENCHMARK_DEMO_TAG },
+          Vegetative: { stage: 'Vegetative', displayLabel: 'Vegetative Growth', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.62, kcMin: 0.55, kcMax: 0.7, benchmarkTag: BENCHMARK_DEMO_TAG },
+          'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Flowering / Fruit Set', madMinPct: 30, madMaxPct: 35, madTargetPct: 35, kcValue: 0.82, kcMin: 0.75, kcMax: 0.9, benchmarkTag: BENCHMARK_DEMO_TAG },
+          Ripening: { stage: 'Ripening', displayLabel: 'Fruit Maturity / Ripening', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.58, kcMin: 0.5, kcMax: 0.65, benchmarkTag: BENCHMARK_DEMO_TAG },
+        },
       },
-      Vegetative: {
-        stage: 'Vegetative',
-        displayLabel: 'Vegetative Growth',
-        madMinPct: 35,
-        madMaxPct: 45,
-        madTargetPct: 40,
-        kcMin: 0.55,
-        kcMax: 0.7,
-        provisionalVwcThreshold: 34,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      'Flowering/Fruit Set': {
-        stage: 'Flowering/Fruit Set',
-        displayLabel: 'Flowering / Fruit Set',
-        madMinPct: 30,
-        madMaxPct: 35,
-        madTargetPct: 35,
-        kcMin: 0.75,
-        kcMax: 0.9,
-        provisionalVwcThreshold: 35,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      Ripening: {
-        stage: 'Ripening',
-        displayLabel: 'Fruit Maturity / Ripening',
-        madMinPct: 35,
-        madMaxPct: 45,
-        madTargetPct: 40,
-        kcMin: 0.5,
-        kcMax: 0.65,
-        provisionalVwcThreshold: 34,
-        benchmarkTag: BENCHMARK_TAG,
+    },
+    genericProfile: {
+      varietyName: 'Generic Pomegranate',
+      profileLabel: '[Demonstration Benchmark - Variety Calibration Pending]',
+      canopyNote: 'Provisional orchard baseline pending variety-specific calibration.',
+      isVarietySpecific: false,
+      frameworkReference: 'Demonstration Benchmark',
+      stages: {
+        Initial: { stage: 'Initial', displayLabel: 'Initial', madMinPct: 35, madMaxPct: 40, madTargetPct: 40, kcValue: 0.45, kcMin: 0.4, kcMax: 0.5, benchmarkTag: BENCHMARK_DEMO_TAG },
+        Vegetative: { stage: 'Vegetative', displayLabel: 'Vegetative', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.62, kcMin: 0.55, kcMax: 0.7, benchmarkTag: BENCHMARK_DEMO_TAG },
+        'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Flowering / Fruit Set', madMinPct: 30, madMaxPct: 35, madTargetPct: 35, kcValue: 0.82, kcMin: 0.75, kcMax: 0.9, benchmarkTag: BENCHMARK_DEMO_TAG },
+        Ripening: { stage: 'Ripening', displayLabel: 'Ripening', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.58, kcMin: 0.5, kcMax: 0.65, benchmarkTag: BENCHMARK_DEMO_TAG },
       },
     },
   },
@@ -226,51 +343,33 @@ export const CROP_BENCHMARKS: Record<string, CropBenchmark> = {
     cropType: 'Onion',
     region: 'Nashik Region (Maharashtra)',
     defaultVariety: 'Nashik Red (N-53)',
-    frameworkReference: 'FAO-56 Conceptual Structure · Provisional Demonstration Ranges',
-    stages: {
-      Initial: {
-        stage: 'Initial',
-        displayLabel: 'Transplant Establishment',
-        madMinPct: 25,
-        madMaxPct: 30,
-        madTargetPct: 30,
-        kcMin: 0.45,
-        kcMax: 0.6,
-        provisionalVwcThreshold: 36,
-        benchmarkTag: BENCHMARK_TAG,
+    generalFallbackLabel: '[Demonstration Benchmark - Onion Generic]',
+    varieties: {
+      'Nashik Red (N-53)': {
+        varietyName: 'Nashik Red (N-53)',
+        profileLabel: 'Nashik Red Onion Profile [FAO-56 Literature Derived]',
+        canopyNote: 'Shallow fibrous root system requiring frequent lighter irrigation.',
+        isVarietySpecific: true,
+        frameworkReference: 'FAO-56 Vegetable Adaptation',
+        stages: {
+          Initial: { stage: 'Initial', displayLabel: 'Transplant Establishment', madMinPct: 25, madMaxPct: 30, madTargetPct: 30, kcValue: 0.52, kcMin: 0.45, kcMax: 0.6, benchmarkTag: BENCHMARK_FAO_TAG },
+          Vegetative: { stage: 'Vegetative', displayLabel: 'Leaf Development', madMinPct: 25, madMaxPct: 30, madTargetPct: 28, kcValue: 0.8, kcMin: 0.7, kcMax: 0.9, benchmarkTag: BENCHMARK_FAO_TAG },
+          'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Bulb Formation', madMinPct: 25, madMaxPct: 30, madTargetPct: 25, kcValue: 1.0, kcMin: 0.95, kcMax: 1.05, benchmarkTag: BENCHMARK_FAO_TAG },
+          Ripening: { stage: 'Ripening', displayLabel: 'Maturity / Curing', madMinPct: 40, madMaxPct: 50, madTargetPct: 45, kcValue: 0.7, kcMin: 0.65, kcMax: 0.75, benchmarkTag: BENCHMARK_FAO_TAG },
+        },
       },
-      Vegetative: {
-        stage: 'Vegetative',
-        displayLabel: 'Leaf Development',
-        madMinPct: 25,
-        madMaxPct: 30,
-        madTargetPct: 28,
-        kcMin: 0.7,
-        kcMax: 0.9,
-        provisionalVwcThreshold: 36,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      'Flowering/Fruit Set': {
-        stage: 'Flowering/Fruit Set',
-        displayLabel: 'Bulb Formation',
-        madMinPct: 25,
-        madMaxPct: 30,
-        madTargetPct: 25,
-        kcMin: 0.95,
-        kcMax: 1.05,
-        provisionalVwcThreshold: 37,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      Ripening: {
-        stage: 'Ripening',
-        displayLabel: 'Maturity / Curing',
-        madMinPct: 40,
-        madMaxPct: 50,
-        madTargetPct: 45,
-        kcMin: 0.65,
-        kcMax: 0.75,
-        provisionalVwcThreshold: 33,
-        benchmarkTag: BENCHMARK_TAG,
+    },
+    genericProfile: {
+      varietyName: 'Generic Onion',
+      profileLabel: '[Provisional - Onion Variety Calibration Pending]',
+      canopyNote: 'Provisional shallow-root onion profile.',
+      isVarietySpecific: false,
+      frameworkReference: 'FAO-56 Generic Onion',
+      stages: {
+        Initial: { stage: 'Initial', displayLabel: 'Initial', madMinPct: 25, madMaxPct: 30, madTargetPct: 30, kcValue: 0.52, kcMin: 0.45, kcMax: 0.6, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+        Vegetative: { stage: 'Vegetative', displayLabel: 'Vegetative', madMinPct: 25, madMaxPct: 30, madTargetPct: 28, kcValue: 0.8, kcMin: 0.7, kcMax: 0.9, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+        'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Bulb Formation', madMinPct: 25, madMaxPct: 30, madTargetPct: 25, kcValue: 1.0, kcMin: 0.95, kcMax: 1.05, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+        Ripening: { stage: 'Ripening', displayLabel: 'Ripening', madMinPct: 40, madMaxPct: 50, madTargetPct: 45, kcValue: 0.7, kcMin: 0.65, kcMax: 0.75, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
       },
     },
   },
@@ -278,51 +377,19 @@ export const CROP_BENCHMARKS: Record<string, CropBenchmark> = {
     cropType: 'Tomato',
     region: 'Nashik Region (Maharashtra)',
     defaultVariety: 'Abhinav Hybrid',
-    frameworkReference: 'FAO-56 Conceptual Structure · Provisional Demonstration Ranges',
-    stages: {
-      Initial: {
-        stage: 'Initial',
-        displayLabel: 'Establishment',
-        madMinPct: 30,
-        madMaxPct: 35,
-        madTargetPct: 35,
-        kcMin: 0.5,
-        kcMax: 0.6,
-        provisionalVwcThreshold: 35,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      Vegetative: {
-        stage: 'Vegetative',
-        displayLabel: 'Canopy Growth',
-        madMinPct: 35,
-        madMaxPct: 40,
-        madTargetPct: 38,
-        kcMin: 0.7,
-        kcMax: 0.85,
-        provisionalVwcThreshold: 34,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      'Flowering/Fruit Set': {
-        stage: 'Flowering/Fruit Set',
-        displayLabel: 'Flowering & Fruit Set',
-        madMinPct: 30,
-        madMaxPct: 35,
-        madTargetPct: 32,
-        kcMin: 1.0,
-        kcMax: 1.15,
-        provisionalVwcThreshold: 36,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      Ripening: {
-        stage: 'Ripening',
-        displayLabel: 'Ripening / Harvest',
-        madMinPct: 35,
-        madMaxPct: 45,
-        madTargetPct: 40,
-        kcMin: 0.75,
-        kcMax: 0.9,
-        provisionalVwcThreshold: 34,
-        benchmarkTag: BENCHMARK_TAG,
+    generalFallbackLabel: '[Demonstration Benchmark - Tomato Generic]',
+    varieties: {},
+    genericProfile: {
+      varietyName: 'Generic Tomato',
+      profileLabel: '[Demonstration Benchmark - Variety Calibration Pending]',
+      canopyNote: 'Provisional staked tomato profile.',
+      isVarietySpecific: false,
+      frameworkReference: 'FAO-56 Structure [Demonstration Benchmark]',
+      stages: {
+        Initial: { stage: 'Initial', displayLabel: 'Establishment', madMinPct: 30, madMaxPct: 35, madTargetPct: 35, kcValue: 0.55, kcMin: 0.5, kcMax: 0.6, benchmarkTag: BENCHMARK_DEMO_TAG },
+        Vegetative: { stage: 'Vegetative', displayLabel: 'Canopy Growth', madMinPct: 35, madMaxPct: 40, madTargetPct: 38, kcValue: 0.78, kcMin: 0.7, kcMax: 0.85, benchmarkTag: BENCHMARK_DEMO_TAG },
+        'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Flowering & Fruit Set', madMinPct: 30, madMaxPct: 35, madTargetPct: 32, kcValue: 1.08, kcMin: 1.0, kcMax: 1.15, benchmarkTag: BENCHMARK_DEMO_TAG },
+        Ripening: { stage: 'Ripening', displayLabel: 'Ripening / Harvest', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.82, kcMin: 0.75, kcMax: 0.9, benchmarkTag: BENCHMARK_DEMO_TAG },
       },
     },
   },
@@ -330,70 +397,49 @@ export const CROP_BENCHMARKS: Record<string, CropBenchmark> = {
     cropType: 'Other',
     region: 'General Provisional Baseline',
     defaultVariety: 'Custom Variety',
-    frameworkReference: 'FAO-56 Conceptual Structure · Provisional Demonstration Ranges',
-    stages: {
-      Initial: {
-        stage: 'Initial',
-        displayLabel: 'Initial Stage',
-        madMinPct: 30,
-        madMaxPct: 35,
-        madTargetPct: 35,
-        kcMin: 0.4,
-        kcMax: 0.5,
-        provisionalVwcThreshold: 35,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      Vegetative: {
-        stage: 'Vegetative',
-        displayLabel: 'Vegetative Stage',
-        madMinPct: 35,
-        madMaxPct: 40,
-        madTargetPct: 38,
-        kcMin: 0.6,
-        kcMax: 0.8,
-        provisionalVwcThreshold: 34,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      'Flowering/Fruit Set': {
-        stage: 'Flowering/Fruit Set',
-        displayLabel: 'Flowering / Fruit Set',
-        madMinPct: 30,
-        madMaxPct: 35,
-        madTargetPct: 35,
-        kcMin: 0.8,
-        kcMax: 1.0,
-        provisionalVwcThreshold: 35,
-        benchmarkTag: BENCHMARK_TAG,
-      },
-      Ripening: {
-        stage: 'Ripening',
-        displayLabel: 'Ripening / Harvest',
-        madMinPct: 35,
-        madMaxPct: 45,
-        madTargetPct: 40,
-        kcMin: 0.55,
-        kcMax: 0.7,
-        provisionalVwcThreshold: 34,
-        benchmarkTag: BENCHMARK_TAG,
+    generalFallbackLabel: '[Provisional - Custom Crop Calibration Pending]',
+    varieties: {},
+    genericProfile: {
+      varietyName: 'Custom Crop',
+      profileLabel: '[Provisional - Custom Crop Calibration Pending]',
+      canopyNote: 'Generic fallback profile until local crop coefficients are entered.',
+      isVarietySpecific: false,
+      frameworkReference: 'Provisional Baseline',
+      stages: {
+        Initial: { stage: 'Initial', displayLabel: 'Initial Stage', madMinPct: 30, madMaxPct: 35, madTargetPct: 35, kcValue: 0.45, kcMin: 0.4, kcMax: 0.5, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+        Vegetative: { stage: 'Vegetative', displayLabel: 'Vegetative Stage', madMinPct: 35, madMaxPct: 40, madTargetPct: 38, kcValue: 0.7, kcMin: 0.6, kcMax: 0.8, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+        'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Flowering / Fruit Set', madMinPct: 30, madMaxPct: 35, madTargetPct: 35, kcValue: 0.9, kcMin: 0.8, kcMax: 1.0, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+        Ripening: { stage: 'Ripening', displayLabel: 'Ripening / Harvest', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.62, kcMin: 0.55, kcMax: 0.7, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
       },
     },
   },
+};
+
+export const VARIETY_SUGGESTIONS: Record<string, string[]> = {
+  Grapes: ['Thompson Seedless', 'Cabernet Sauvignon', 'Sonaka', 'Flame Seedless'],
+  Pomegranate: ['Bhagwa', 'Ganesh'],
+  Onion: ['Nashik Red (N-53)', 'Bhima Kiran'],
+  Tomato: ['Abhinav Hybrid'],
+  Other: ['Custom Variety'],
 };
 
 export const CROP_PRESETS: Array<{
   cropType: string;
   defaultVariety: string;
   stageThresholds: Record<GrowthStage, number>;
-}> = Object.values(CROP_BENCHMARKS).map((b) => ({
-  cropType: b.cropType,
-  defaultVariety: b.defaultVariety,
-  stageThresholds: {
-    Initial: b.stages.Initial.madTargetPct,
-    Vegetative: b.stages.Vegetative.madTargetPct,
-    'Flowering/Fruit Set': b.stages['Flowering/Fruit Set'].madTargetPct,
-    Ripening: b.stages.Ripening.madTargetPct,
-  },
-}));
+}> = Object.values(CROP_BENCHMARKS).map((b) => {
+  const def = b.varieties[b.defaultVariety] ?? b.genericProfile;
+  return {
+    cropType: b.cropType,
+    defaultVariety: b.defaultVariety,
+    stageThresholds: {
+      Initial: def.stages.Initial.madTargetPct,
+      Vegetative: def.stages.Vegetative.madTargetPct,
+      'Flowering/Fruit Set': def.stages['Flowering/Fruit Set'].madTargetPct,
+      Ripening: def.stages.Ripening.madTargetPct,
+    },
+  };
+});
 
 export const WEATHER_PRESETS: Record<WeatherPreset, WeatherState> = {
   dry: {
@@ -401,19 +447,38 @@ export const WEATHER_PRESETS: Record<WeatherPreset, WeatherState> = {
     weatherAvailable: true,
     rainfallMm: 0,
     temperatureC: 32,
-    humidityPct: 48,
-    windSpeedKmh: 14,
+    tempMinC: 24,
+    tempMaxC: 39,
+    humidityPct: 46,
+    windSpeedKmh: 15,
+    solarRadiationMJm2: 33,
     conditions: 'Dry / Partly Cloudy',
     stationLabel: 'Simulated Nashik Station · Prototype Weather',
+  },
+  heatwave: {
+    preset: 'heatwave',
+    weatherAvailable: true,
+    rainfallMm: 0,
+    temperatureC: 37,
+    tempMinC: 26,
+    tempMaxC: 44,
+    humidityPct: 26,
+    windSpeedKmh: 22,
+    solarRadiationMJm2: 36,
+    conditions: 'Hot & Windy (High ETc)',
+    stationLabel: 'Simulated Nashik Station · High Demand',
   },
   drizzle: {
     preset: 'drizzle',
     weatherAvailable: true,
-    rainfallMm: 2.5,
+    rainfallMm: 1.5,
     temperatureC: 29,
+    tempMinC: 24,
+    tempMaxC: 33,
     humidityPct: 68,
-    windSpeedKmh: 18,
-    conditions: 'Light Drizzle',
+    windSpeedKmh: 14,
+    solarRadiationMJm2: 28,
+    conditions: 'Light Drizzle (< 2 mm)',
     stationLabel: 'Simulated Nashik Station · Prototype Weather',
   },
   heavy_rain: {
@@ -421,8 +486,11 @@ export const WEATHER_PRESETS: Record<WeatherPreset, WeatherState> = {
     weatherAvailable: true,
     rainfallMm: 12,
     temperatureC: 25,
+    tempMinC: 22,
+    tempMaxC: 28,
     humidityPct: 86,
     windSpeedKmh: 24,
+    solarRadiationMJm2: 22,
     conditions: 'Heavy Rain Forecast',
     stationLabel: 'Simulated Nashik Station · Prototype Weather',
   },
@@ -431,8 +499,11 @@ export const WEATHER_PRESETS: Record<WeatherPreset, WeatherState> = {
     weatherAvailable: false,
     rainfallMm: null,
     temperatureC: null,
+    tempMinC: null,
+    tempMaxC: null,
     humidityPct: null,
     windSpeedKmh: null,
+    solarRadiationMJm2: null,
     conditions: 'Forecast Unavailable',
     stationLabel: 'Simulated Weather Feed · Data Incomplete',
   },
@@ -445,41 +516,50 @@ export const ENGINE_TEST_PRESETS: Array<{
   summary: string;
 }> = [
   {
-    id: 'sensor_disconnected',
-    title: 'Sensor Wire Disconnected',
+    id: 'sensor_uncalibrated',
+    title: 'Uncalibrated Sensor',
     expectedOutcome: 'REVIEW',
-    summary: 'ADC drops to 0 / wire fault on Block A; DataIntegrityModule blocks irrigation.',
+    summary: 'Sets Block A to UNCALIBRATED; forces REVIEW warning.',
   },
   {
-    id: 'severe_deficit_clay',
-    title: 'Severe Moisture Deficit (Vegetative Grapes in Black Clay)',
+    id: 'sensor_fault_adc',
+    title: 'Sensor Fault (ADC < 50)',
+    expectedOutcome: 'REVIEW',
+    summary: 'ADC drops to 18 (wire fault); forces REVIEW.',
+  },
+  {
+    id: 'high_etc_pre_stress',
+    title: 'High ETc Pre-Stress (>6 mm/d)',
     expectedOutcome: 'IRRIGATE',
-    summary: '24% VWC in Clay/Vertisol (FC 42%, PWP 22%) exceeds 35% MAD trigger under dry weather.',
+    summary: 'Hot dry weather + Berry Bulking Thompson Seedless escalates near-MAD plot.',
   },
   {
     id: 'low_moisture_heavy_rain',
-    title: 'Low Moisture but Imminent Heavy Rain (12mm)',
+    title: 'Heavy Rain (12 mm → 7.8 mm Eff.)',
     expectedOutcome: 'WAIT',
-    summary: '24% VWC with 12 mm forecast rain; effective rainfall triggers water-conservation hold.',
+    summary: 'Clay infiltration 0.65 yields 7.8 mm ≥ 5 mm; triggers WAIT.',
   },
   {
     id: 'sandy_vs_clay_contrast',
-    title: 'Sandy Soil vs Clay Soil Contrast',
+    title: 'Sandy vs Clay Contrast (25%)',
     expectedOutcome: 'CONTRAST',
-    summary: 'Identical 25% moisture yields IRRIGATE in Black Clay and WAIT in Sandy Soil.',
+    summary: '25% VWC yields IRRIGATE in Black Clay and WAIT in Sandy Soil.',
   },
   {
     id: 'incomplete_weather',
-    title: 'Incomplete Weather Data',
+    title: 'Incomplete Weather Fallback',
     expectedOutcome: 'IRRIGATE',
-    summary: 'Missing forecast data falls back safely to soil-only evaluation with explicit uncertainty.',
+    summary: 'No ETc fabricated; falls back to Static Soil Depletion Threshold.',
   },
 ];
 
-export function moistureToDemoAdc(moisture: number): number {
+export function moistureToDemoAdc(
+  moisture: number,
+  dryAdc: number = DEFAULT_DRY_ADC,
+  wetAdc: number = DEFAULT_WET_ADC
+): number {
   const clamped = Math.max(0, Math.min(100, moisture));
-  // Capacitive probe demonstration mapping: dry air ~ 3400, saturated water ~ 900
-  return Math.round(3400 - (clamped / 100) * 2500);
+  return Math.round(dryAdc - (clamped / 100) * (dryAdc - wetAdc));
 }
 
 export function getSoilBenchmark(soilType: SoilType): SoilBenchmark {
@@ -493,8 +573,27 @@ export function getCropBenchmark(cropType: string): CropBenchmark {
   return key ? CROP_BENCHMARKS[key] : CROP_BENCHMARKS.Other;
 }
 
-export function getSuggestedThreshold(cropType: string, stage: GrowthStage): number {
-  return getCropBenchmark(cropType).stages[stage].madTargetPct;
+export function resolveVarietyProfile(
+  cropType: string,
+  variety: string
+): VarietyProfile {
+  const crop = getCropBenchmark(cropType);
+  const vKey = Object.keys(crop.varieties).find(
+    (k) => k.toLowerCase() === variety.trim().toLowerCase()
+  );
+  if (vKey) return crop.varieties[vKey];
+  return crop.genericProfile;
+}
+
+export function getSuggestedThreshold(
+  cropType: string,
+  stage: GrowthStage,
+  variety?: string
+): number {
+  const profile = variety
+    ? resolveVarietyProfile(cropType, variety)
+    : resolveVarietyProfile(cropType, getCropBenchmark(cropType).defaultVariety);
+  return profile.stages[stage].madTargetPct;
 }
 
 export function createSampleFarm(): FarmProfile {
@@ -538,6 +637,9 @@ export function createInitialDemoFields(): FieldRecord[] {
       baselineThreshold: 35,
       moisture: 24,
       adcValue: moistureToDemoAdc(24),
+      dryAdcRef: DEFAULT_DRY_ADC,
+      wetAdcRef: DEFAULT_WET_ADC,
+      calibrationStatus: 'CALIBRATED',
       sensorCalibrated: true,
       sensorStatus: 'nominal',
       lastUpdated: nowStr,
@@ -569,9 +671,12 @@ export function createInitialDemoFields(): FieldRecord[] {
       organicMatterNotes: 'Mulched vine row strips (demo note).',
       dataSource: 'Simulated Probe',
       esp32Pin: 'GPIO 35',
-      baselineThreshold: 40,
+      baselineThreshold: 35,
       moisture: 36,
       adcValue: moistureToDemoAdc(36),
+      dryAdcRef: DEFAULT_DRY_ADC,
+      wetAdcRef: DEFAULT_WET_ADC,
+      calibrationStatus: 'CALIBRATED',
       sensorCalibrated: true,
       sensorStatus: 'nominal',
       lastUpdated: nowStr,
@@ -606,6 +711,9 @@ export function createInitialDemoFields(): FieldRecord[] {
       baselineThreshold: 40,
       moisture: 25,
       adcValue: moistureToDemoAdc(25),
+      dryAdcRef: DEFAULT_DRY_ADC,
+      wetAdcRef: DEFAULT_WET_ADC,
+      calibrationStatus: 'CALIBRATED',
       sensorCalibrated: true,
       sensorStatus: 'nominal',
       lastUpdated: nowStr,
@@ -645,13 +753,16 @@ export function createContrastDemoFields(): FieldRecord[] {
       irrigationMethod: 'Drip',
       soilType: 'Clay/Vertisol',
       soilPh: 7.2,
-      drainageNotes: 'Nashik Black Vertisol (FC 42%, PWP 22%, AWC 20%).',
+      drainageNotes: 'Nashik Black Vertisol (FC 42%, PWP 22%, AWC 20%, Infiltration 0.65).',
       organicMatterNotes: 'Same 25% VWC reading as Plot B for texture contrast.',
       dataSource: 'Simulated Probe',
       esp32Pin: 'GPIO 34',
       baselineThreshold: 35,
       moisture: 25,
       adcValue: moistureToDemoAdc(25),
+      dryAdcRef: DEFAULT_DRY_ADC,
+      wetAdcRef: DEFAULT_WET_ADC,
+      calibrationStatus: 'CALIBRATED',
       sensorCalibrated: true,
       sensorStatus: 'nominal',
       lastUpdated: nowStr,
@@ -679,13 +790,16 @@ export function createContrastDemoFields(): FieldRecord[] {
       irrigationMethod: 'Drip',
       soilType: 'Sandy',
       soilPh: 6.9,
-      drainageNotes: 'Fast-draining sandy profile (FC 18%, PWP 7%, AWC 11%).',
+      drainageNotes: 'Fast-draining sandy profile (FC 18%, PWP 7%, AWC 11%, Infiltration 0.85).',
       organicMatterNotes: 'Same 25% VWC reading as Plot A for texture contrast.',
       dataSource: 'Simulated Probe',
       esp32Pin: 'GPIO 35',
       baselineThreshold: 35,
       moisture: 25,
       adcValue: moistureToDemoAdc(25),
+      dryAdcRef: DEFAULT_DRY_ADC,
+      wetAdcRef: DEFAULT_WET_ADC,
+      calibrationStatus: 'CALIBRATED',
       sensorCalibrated: true,
       sensorStatus: 'nominal',
       lastUpdated: nowStr,
@@ -717,7 +831,7 @@ export function createInitialSeedLog(): AuditLogEntry[] {
       recommendation: 'WAIT',
       farmerAction: 'Pending',
       dataSourceTag: '[SIMULATED]',
-      note: 'Demo seed log · Loam moisture above FC benchmark during berry development.',
+      note: 'Demo seed log · Thompson Seedless berry bulking moisture above provisional FC.',
     },
   ];
 }

@@ -124,10 +124,10 @@ export const FieldDetailModal: React.FC<FieldDetailModalProps> = ({
           </div>
         </div>
 
-        {/* Full Explainable Evaluation Rationale */}
+        {/* Full Diagnostic Calculation Trace */}
         <div className="mt-5">
           <h3 className="text-xs font-bold text-[#0f172a] mb-2">
-            Evaluation Rationale & Audit Diagnostics
+            Diagnostic Calculation Trace & Audit Diagnostics
           </h3>
           <EvaluationRationalePanel recommendation={recommendation} />
         </div>

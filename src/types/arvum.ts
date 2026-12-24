@@ -13,6 +13,12 @@ export type DataConfidenceLabel =
   | '[Manual Entry]'
   | '[Simulated Mode]';
 
+export type CalibrationStatus =
+  | 'UNCALIBRATED'
+  | 'CALIBRATION_IN_PROGRESS'
+  | 'CALIBRATED'
+  | 'SENSOR_FAULT';
+
 export type GrowthStage =
   | 'Initial'
   | 'Vegetative'
@@ -25,7 +31,7 @@ export type SoilType = 'Sandy' | 'Loamy' | 'Clay/Vertisol' | 'Silty' | 'Mixed';
 
 export type AreaUnit = 'Hectares' | 'Acres';
 
-export type WeatherPreset = 'dry' | 'drizzle' | 'heavy_rain' | 'incomplete';
+export type WeatherPreset = 'dry' | 'heatwave' | 'drizzle' | 'heavy_rain' | 'incomplete';
 
 export type SensorStatus = 'nominal' | 'fault' | 'offline';
 
@@ -33,14 +39,22 @@ export type NavTab =
   | 'overview'
   | 'fields'
   | 'hardware'
+  | 'validation'
   | 'history'
   | 'settings';
 
 export type PhClassification = 'Acidic' | 'Neutral' | 'Alkaline' | 'Not specified';
 
+export type ParameterSourceTag =
+  | '[Demonstration Benchmark]'
+  | '[FAO-56 Literature Derived]'
+  | '[Provisional]';
+
 export type EngineTestPresetId =
-  | 'sensor_disconnected'
+  | 'sensor_uncalibrated'
+  | 'sensor_fault_adc'
   | 'severe_deficit_clay'
+  | 'high_etc_pre_stress'
   | 'low_moisture_heavy_rain'
   | 'sandy_vs_clay_contrast'
   | 'incomplete_weather';
@@ -80,6 +94,9 @@ export interface FieldRecord {
   baselineThreshold: number;
   moisture: number;
   adcValue: number | null;
+  dryAdcRef: number | null;
+  wetAdcRef: number | null;
+  calibrationStatus: CalibrationStatus;
   sensorCalibrated: boolean;
   sensorStatus: SensorStatus;
   lastUpdated: string;
@@ -95,9 +112,9 @@ export interface SoilBenchmark {
   fcPct: number;
   pwpPct: number;
   awcPct: number;
-  runoffFactor: number;
+  infiltrationFactor: number;
   drainageClass: string;
-  benchmarkTag: string;
+  benchmarkTag: ParameterSourceTag;
   note: string;
 }
 
@@ -107,24 +124,37 @@ export interface CropStageBenchmark {
   madMinPct: number;
   madMaxPct: number;
   madTargetPct: number;
+  kcValue: number;
   kcMin: number;
   kcMax: number;
-  provisionalVwcThreshold: number;
-  benchmarkTag: string;
+  benchmarkTag: ParameterSourceTag;
+}
+
+export interface VarietyProfile {
+  varietyName: string;
+  profileLabel: string;
+  canopyNote: string;
+  isVarietySpecific: boolean;
+  frameworkReference: string;
+  stages: Record<GrowthStage, CropStageBenchmark>;
 }
 
 export interface CropBenchmark {
   cropType: string;
   region: string;
   defaultVariety: string;
-  frameworkReference: string;
-  stages: Record<GrowthStage, CropStageBenchmark>;
+  generalFallbackLabel: string;
+  varieties: Record<string, VarietyProfile>;
+  genericProfile: VarietyProfile;
 }
 
 export interface DataIntegrityOutput {
   valid: boolean;
   adcValid: boolean;
   adcValue: number | null;
+  dryAdcRef: number | null;
+  wetAdcRef: number | null;
+  calibrationStatus: CalibrationStatus;
   calibrated: boolean;
   effectiveSensorStatus: SensorStatus;
   dataConfidenceLabel: DataConfidenceLabel;
@@ -137,6 +167,7 @@ export interface SoilIntelligenceOutput {
   fcPct: number;
   pwpPct: number;
   awcPct: number;
+  infiltrationFactor: number;
   currentMoisturePct: number;
   availableRemainingPct: number;
   depletionPctOfAWC: number;
@@ -145,33 +176,46 @@ export interface SoilIntelligenceOutput {
   phValue: number | null;
   phClassification: PhClassification;
   phDiagnosticNote: string;
-  benchmarkTag: string;
+  benchmarkTag: ParameterSourceTag;
 }
 
 export interface CropIntelligenceOutput {
   cropType: string;
   variety: string;
+  varietyProfileLabel: string;
+  isVarietySpecific: boolean;
+  canopyNote: string;
   growthStage: GrowthStage;
   stageDisplayLabel: string;
   madMinPct: number;
   madMaxPct: number;
   madTargetPct: number;
+  kcValue: number;
   kcMin: number;
   kcMax: number;
   frameworkReference: string;
-  benchmarkTag: string;
+  benchmarkTag: ParameterSourceTag;
 }
 
 export interface WeatherIntelligenceOutput {
   weatherAvailable: boolean;
+  etAvailable: boolean;
+  etoMmDay: number | null;
+  etcMmDay: number | null;
+  highEtcEscalationEligible: boolean;
+  etFallbackNote: string | null;
   rainfallMm: number | null;
+  infiltrationFactor: number;
   effectiveRainfallMm: number | null;
   effectiveRainThresholdMm: number;
   rainHoldTriggered: boolean;
+  lightRainIgnored: boolean;
   temperatureC: number | null;
+  tempMinC: number | null;
+  tempMaxC: number | null;
   humidityPct: number | null;
   windSpeedKmh: number | null;
-  evaporativeDemand: 'Low' | 'Moderate' | 'High' | 'Unknown';
+  solarRadiationMJm2: number | null;
   conditions: string;
   impactSummary: string;
 }
@@ -181,8 +225,15 @@ export interface EvaluationDiagnostics {
   soilIntelligence: SoilIntelligenceOutput;
   cropIntelligence: CropIntelligenceOutput;
   weatherIntelligence: WeatherIntelligenceOutput;
+  missingVariables: string[];
   uncertainties: string[];
-  pipelineStep: 'DataIntegrity' | 'WeatherOverride' | 'SoilCropDepletion' | 'AdequateMoisture';
+  preStressEscalated: boolean;
+  pipelineStep:
+    | 'DataIntegrity'
+    | 'WeatherOverride'
+    | 'HighETcPreStress'
+    | 'SoilCropDepletion'
+    | 'AdequateMoisture';
 }
 
 export interface RecommendationResult {
@@ -199,8 +250,11 @@ export interface WeatherState {
   weatherAvailable: boolean;
   rainfallMm: number | null;
   temperatureC: number | null;
+  tempMinC: number | null;
+  tempMaxC: number | null;
   humidityPct: number | null;
   windSpeedKmh: number | null;
+  solarRadiationMJm2: number | null;
   conditions: string;
   stationLabel: string;
 }
@@ -216,6 +270,15 @@ export interface AuditLogEntry {
   farmerAction: ApprovalAction;
   dataSourceTag: DataSourceTag;
   note: string;
+}
+
+export interface ValidationAssertionResult {
+  id: string;
+  title: string;
+  passed: boolean;
+  expected: string;
+  actual: string;
+  detail: string;
 }
 
 export interface ArvumStoreState {

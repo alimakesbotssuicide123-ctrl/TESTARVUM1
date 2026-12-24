@@ -126,12 +126,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             </>
           ) : (
             <span className="font-semibold text-amber-800">
-              Incomplete Weather Data — Conservative soil-only fallback active
+              Incomplete Weather Data — ETo unavailable; Static Soil Depletion Threshold active
             </span>
           )}
         </div>
-        <span className="text-[11px] text-[#64748b]">
-          [Demonstration Benchmark - Pending Field Calibration] · FAO-56 conceptual structure
+        <span className="text-[11px] text-[#64748b] font-mono">
+          [FAO-56 Literature Derived] · [Demonstration Benchmark] · [Provisional]
         </span>
       </div>
 
@@ -163,7 +163,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             const effSensorStatus = getEffectiveSensorStatus(field, systemMode);
             const isOffline = effSensorStatus === 'offline';
             const phClass = classifySoilPh(field.soilPh);
-            const { soilIntelligence, cropIntelligence, dataIntegrity } = evalRes.diagnostics;
+            const { soilIntelligence, cropIntelligence, dataIntegrity, weatherIntelligence } = evalRes.diagnostics;
             const barWidth = isOffline ? 0 : Math.max(0, Math.min(100, field.moisture));
             const isExpanded = Boolean(expandedIds[field.id]);
 
@@ -247,16 +247,23 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   </div>
                   <div className="mt-1.5 flex items-center justify-between text-[11px] text-[#64748b]">
                     <span className="font-mono tabular-nums">
-                      FC {soilIntelligence.fcPct}% · PWP {soilIntelligence.pwpPct}% · Depl.{' '}
-                      {isOffline ? '—' : `${soilIntelligence.depletionPctOfAWC}%`}
+                      Depl. {isOffline ? '—' : `${soilIntelligence.depletionPctOfAWC}%`} ·{' '}
+                      {weatherIntelligence.etAvailable
+                        ? `ETc ${weatherIntelligence.etcMmDay} mm/d`
+                        : 'ETc N/A'}
                     </span>
-                    <span className="font-mono tabular-nums">{field.lastUpdated}</span>
+                    <span className="font-mono tabular-nums">{dataIntegrity.calibrationStatus === 'CALIBRATED' ? field.lastUpdated : dataIntegrity.calibrationStatus}</span>
                   </div>
                 </div>
 
                 {/* Core Rationale Box */}
                 <div className={`mt-3.5 rounded-lg border p-3 text-xs leading-relaxed ${styles.bg} ${styles.border} ${styles.text}`}>
                   <p className="font-medium text-[#0f172a]">{evalRes.explanation}</p>
+                  {!cropIntelligence.isVarietySpecific && (
+                    <p className="mt-1 text-[10px] font-medium text-amber-900">
+                      {cropIntelligence.varietyProfileLabel}
+                    </p>
+                  )}
                   {field.approvalAction === 'Approved' && evalRes.status === 'IRRIGATE' && (
                     <p className="mt-1.5 font-semibold text-[#064e3b]">
                       Farmer Approved · Signal Ready (Demo only — no pump connected)
@@ -269,7 +276,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   )}
                 </div>
 
-                {/* Expandable Evaluation Rationale Toggle */}
+                {/* Expandable Diagnostic Calculation Trace */}
                 <div className="mt-3">
                   <button
                     type="button"
@@ -277,7 +284,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                     aria-expanded={isExpanded}
                     className="flex w-full items-center justify-between rounded-md border border-[#e2e8f0] bg-[#f8fafc] px-2.5 py-1.5 text-[11px] font-semibold text-[#064e3b] hover:bg-[#f1f5f9] transition-colors"
                   >
-                    <span>Evaluation Rationale</span>
+                    <span>Diagnostic Calculation Trace</span>
                     <span aria-hidden="true" className="font-mono">
                       {isExpanded ? '−' : '+'}
                     </span>

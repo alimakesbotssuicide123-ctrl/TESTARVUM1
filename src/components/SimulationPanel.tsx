@@ -6,6 +6,7 @@ import {
   WEATHER_PRESETS,
 } from '../data/simulationData';
 import {
+  CalibrationStatus,
   EngineTestPresetId,
   FieldRecord,
   SystemMode,
@@ -23,8 +24,7 @@ interface SimulationPanelProps {
   onModeChange: (mode: SystemMode) => void;
   onWeatherChange: (preset: WeatherPreset) => void;
   onMoistureChange: (fieldId: string, moisture: number) => void;
-  onToggleFault: (fieldId: string) => void;
-  onToggleCalibration: (fieldId: string) => void;
+  onCalibrationChange: (fieldId: string, status: CalibrationStatus) => void;
   onRunTestPreset: (presetId: EngineTestPresetId) => void;
   onResetReadings: () => void;
 }
@@ -37,9 +37,17 @@ const MODES: Array<{ id: SystemMode; label: string; desc: string }> = [
 
 const WEATHER_BUTTONS: Array<{ id: WeatherPreset; label: string; detail: string }> = [
   { id: 'dry', label: 'Dry', detail: '0 mm · 32°C' },
-  { id: 'drizzle', label: 'Drizzle', detail: '2.5 mm · 29°C' },
+  { id: 'heatwave', label: 'Heatwave', detail: '0 mm · 37°C' },
+  { id: 'drizzle', label: 'Drizzle', detail: '1.5 mm · <2 mm' },
   { id: 'heavy_rain', label: 'Heavy Rain', detail: '12 mm · 25°C' },
-  { id: 'incomplete', label: 'Incomplete', detail: 'No forecast' },
+  { id: 'incomplete', label: 'Incomplete', detail: 'No ETo / Rain' },
+];
+
+const CALIBRATION_OPTIONS: CalibrationStatus[] = [
+  'CALIBRATED',
+  'CALIBRATION_IN_PROGRESS',
+  'UNCALIBRATED',
+  'SENSOR_FAULT',
 ];
 
 function getPresetBadgeClasses(expected: 'REVIEW' | 'IRRIGATE' | 'WAIT' | 'CONTRAST') {
@@ -58,8 +66,7 @@ export const SimulationPanel: React.FC<SimulationPanelProps> = ({
   onModeChange,
   onWeatherChange,
   onMoistureChange,
-  onToggleFault,
-  onToggleCalibration,
+  onCalibrationChange,
   onRunTestPreset,
   onResetReadings,
 }) => {
@@ -77,7 +84,7 @@ export const SimulationPanel: React.FC<SimulationPanelProps> = ({
               Hardware & Simulation Control Panel
             </h2>
             <p className="mt-0.5 text-xs text-[#64748b]">
-              Test the ARVUM 2.1 modular evaluation pipeline, toggle sensor calibration or wire faults, and run edge-case verification presets.
+              Test the ARVUM 2.2 ETo/ETc pipeline, 4-state sensor calibration matrix, infiltration-adjusted rainfall, and edge-case scenarios.
             </p>
           </div>
 
@@ -90,17 +97,17 @@ export const SimulationPanel: React.FC<SimulationPanelProps> = ({
           </button>
         </div>
 
-        {/* Built-In Engine Test Suite (1-Click Judge Presets) */}
+        {/* Edge-Case Presets */}
         <div className="mt-4 pb-4 border-b border-[#e2e8f0]">
           <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2.5">
             <h3 className="text-xs font-bold text-[#064e3b] uppercase tracking-wider">
-              Engine Test Suite · 1-Click Edge-Case Presets
+              Quick Audit Scenarios · 1-Click Presets
             </h3>
             <span className="text-[11px] text-[#64748b]">
-              Demonstrates safe fallbacks, effective rainfall, and soil-texture contrast
+              Demonstrates calibration blocks, high-ETc escalation, effective rain, and soil contrast
             </span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5">
             {ENGINE_TEST_PRESETS.map((preset, idx) => {
               const isSelected = activeTestPreset === preset.id;
               return (
@@ -141,7 +148,6 @@ export const SimulationPanel: React.FC<SimulationPanelProps> = ({
 
         {/* Mode Switch + Weather Simulator + Hardware Status */}
         <div className="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-5">
-          {/* Operating Mode */}
           <div className="space-y-2.5">
             <h3 className="text-xs font-semibold text-[#0f172a]">Operating Mode</h3>
             <div className="grid grid-cols-1 gap-2">
@@ -169,10 +175,9 @@ export const SimulationPanel: React.FC<SimulationPanelProps> = ({
             </div>
           </div>
 
-          {/* Weather Simulator */}
           <div className="space-y-2.5 lg:border-l lg:border-[#e2e8f0] lg:pl-5">
             <h3 className="text-xs font-semibold text-[#0f172a]">Weather Simulator</h3>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2">
               {WEATHER_BUTTONS.map((wb) => {
                 const selected = weatherPreset === wb.id;
                 return (
@@ -181,7 +186,7 @@ export const SimulationPanel: React.FC<SimulationPanelProps> = ({
                     type="button"
                     onClick={() => onWeatherChange(wb.id)}
                     aria-pressed={selected}
-                    className={`rounded-lg border px-2 py-2.5 text-center transition-colors ${
+                    className={`rounded-lg border px-2 py-2 text-center transition-colors ${
                       selected
                         ? 'border-[#064e3b] bg-[#064e3b] text-white'
                         : 'border-[#e2e8f0] bg-white text-[#0f172a] hover:bg-[#f1f5f9]'
@@ -202,17 +207,16 @@ export const SimulationPanel: React.FC<SimulationPanelProps> = ({
             <p className="text-[11px] text-[#64748b] leading-relaxed">
               {weather.weatherAvailable ? (
                 <>
-                  Simulated station: <strong className="font-semibold text-[#0f172a]">{weather.conditions}</strong> · {weather.rainfallMm} mm raw rain · {weather.humidityPct}% RH. Effective rainfall ≥ {EFFECTIVE_RAIN_HOLD_THRESHOLD_MM.toFixed(1)} mm (after soil runoff & evaporation adjustment) triggers water-conservation <span className="font-semibold text-blue-800">WAIT</span>.
+                  Effective Rain = Total Rain × Infiltration Factor (Clay 0.65, Sandy 0.85). Effective ≥ {EFFECTIVE_RAIN_HOLD_THRESHOLD_MM.toFixed(1)} mm triggers <span className="font-semibold text-blue-800">WAIT</span>; rain &lt; 2 mm never suppresses clay <span className="font-semibold text-[#064e3b]">IRRIGATE</span>.
                 </>
               ) : (
-                <>
-                  <strong className="font-semibold text-amber-900">Forecast unavailable:</strong> WeatherIntelligenceModule safely degrades to conservative soil-only evaluation and flags the uncertainty in Evaluation Rationale.
-                </>
+                <strong className="font-semibold text-amber-900">
+                  ETo data unavailable. Falling back safely to Static Soil Depletion Threshold.
+                </strong>
               )}
             </p>
           </div>
 
-          {/* Honest Hardware Connection Status */}
           <div className="space-y-2.5 lg:border-l lg:border-[#e2e8f0] lg:pl-5">
             <h3 className="text-xs font-semibold text-[#0f172a]">ESP32 Hardware Status</h3>
             <div className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-3.5 space-y-2 text-xs">
@@ -221,36 +225,30 @@ export const SimulationPanel: React.FC<SimulationPanelProps> = ({
                 <span className="font-semibold text-amber-800">Offline (No Device)</span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[#64748b]">Telemetry Channel</span>
-                <span className="font-semibold text-[#064e3b]">
-                  {systemMode === 'simulation'
-                    ? 'Simulated'
-                    : systemMode === 'manual'
-                    ? 'Manual Entry'
-                    : 'Offline / Standby'}
-                </span>
+                <span className="text-[#64748b]">Safe ADC Window</span>
+                <span className="font-mono font-semibold text-[#064e3b]">50 – 4050</span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[#64748b]">Pump Relay Control</span>
                 <span className="font-semibold text-[#64748b]">Not connected</span>
               </div>
               <p className="pt-2 border-t border-[#e2e8f0] text-[11px] text-[#64748b] leading-snug">
-                Prototype safeguard: Live ESP32 Mode never fabricates sensor readings. Fields set to Live ESP32 Pin report <span className="font-semibold text-amber-800">REVIEW (Offline)</span> until hardware is paired.
+                4-state calibration matrix enforces <span className="font-semibold text-amber-800">REVIEW</span> whenever a sensor is UNCALIBRATED, CALIBRATION_IN_PROGRESS, or SENSOR_FAULT.
               </p>
             </div>
           </div>
         </div>
 
-        {/* Per-Field Real-Time Moisture Controls */}
+        {/* Per-Field Soil Moisture & Calibration Matrix Controls */}
         <div className="mt-5 pt-4 border-t border-[#e2e8f0]">
           <h3 className="text-xs font-semibold text-[#0f172a] mb-3">
-            Per-Field Soil Moisture & Integrity Controls ({fields.length}{' '}
+            Per-Field Moisture & Sensor Calibration Matrix ({fields.length}{' '}
             {fields.length === 1 ? 'Field' : 'Fields'})
           </h3>
 
           {fields.length === 0 ? (
             <p className="text-xs text-[#64748b]">
-              No fields registered. Add fields in Field Manager or click a test preset above.
+              No fields registered. Add fields in Field Manager or click a preset above.
             </p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -273,7 +271,7 @@ export const SimulationPanel: React.FC<SimulationPanelProps> = ({
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-[#0f172a] truncate">{field.name}</p>
                         <p className="text-[10px] font-mono text-[#64748b]">
-                          {field.soilType} · {tag} · MAD {field.baselineThreshold}%
+                          {field.soilType} · {field.variety} · {tag}
                         </p>
                       </div>
                       <span className="font-mono text-sm font-bold text-[#064e3b] tabular-nums shrink-0">
@@ -317,34 +315,27 @@ export const SimulationPanel: React.FC<SimulationPanelProps> = ({
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[10px] font-mono text-[#64748b] tabular-nums">
-                        ADC: {shownAdc === null ? 'Null' : `${shownAdc}/4095`}
+                        ADC: {shownAdc === null ? 'Null' : shownAdc}
                       </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={isOffline}
-                          onClick={() => onToggleCalibration(field.id)}
-                          className={`rounded border px-2 py-0.5 text-[10px] font-semibold transition-colors disabled:opacity-40 whitespace-nowrap ${
-                            !field.sensorCalibrated
-                              ? 'border-amber-400 bg-amber-100 text-amber-900'
-                              : 'border-[#e2e8f0] bg-white text-[#064e3b] hover:bg-emerald-50'
-                          }`}
-                        >
-                          {field.sensorCalibrated ? 'Calibrated' : 'Uncalibrated'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isOffline}
-                          onClick={() => onToggleFault(field.id)}
-                          className={`rounded border px-2 py-0.5 text-[10px] font-semibold transition-colors disabled:opacity-40 whitespace-nowrap ${
-                            field.sensorStatus === 'fault'
-                              ? 'border-amber-400 bg-amber-100 text-amber-900'
-                              : 'border-[#e2e8f0] bg-white text-[#64748b] hover:text-amber-800 hover:border-amber-300'
-                          }`}
-                        >
-                          {field.sensorStatus === 'fault' ? 'Clear Fault' : 'Inject Fault'}
-                        </button>
-                      </div>
+                      <select
+                        aria-label={`Calibration status for ${field.name}`}
+                        disabled={isOffline}
+                        value={field.calibrationStatus}
+                        onChange={(e) =>
+                          onCalibrationChange(field.id, e.target.value as CalibrationStatus)
+                        }
+                        className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold disabled:opacity-40 ${
+                          field.calibrationStatus === 'CALIBRATED'
+                            ? 'border-emerald-200 bg-white text-[#064e3b]'
+                            : 'border-amber-400 bg-amber-100 text-amber-900'
+                        }`}
+                      >
+                        {CALIBRATION_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
                 );

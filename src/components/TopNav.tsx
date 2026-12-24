@@ -17,6 +17,7 @@ const NAV_TABS: Array<{ id: NavTab; label: string }> = [
   { id: 'overview', label: 'Farm Overview' },
   { id: 'fields', label: 'Field Manager' },
   { id: 'hardware', label: 'Hardware & Simulation' },
+  { id: 'validation', label: 'Validation & Tests' },
   { id: 'history', label: 'Advisory History' },
   { id: 'settings', label: 'Farm Settings' },
 ];
@@ -65,7 +66,7 @@ export const TopNav: React.FC<TopNavProps> = ({
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <h1 className="flex items-baseline gap-1.5 font-display text-xl font-bold tracking-tight text-[#0f172a] leading-tight">
                   <span>ARVUM</span>
-                  <span className="text-sm font-semibold text-[#064e3b]">2.1</span>
+                  <span className="text-sm font-semibold text-[#064e3b]">2.2</span>
                 </h1>
                 <span className="text-xs text-[#64748b]">
                   Smarter irrigation. Stronger harvests.
