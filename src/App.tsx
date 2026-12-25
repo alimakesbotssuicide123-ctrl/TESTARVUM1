@@ -1,4 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  appRouteHref,
+  classifyRoute,
+  navigateToRoute,
+  ONBOARDING_COMPLETION_ROUTE,
+  readRoute,
+  type AppRoute,
+} from './routing/route';
+import { PublicLayout } from './components/PublicLayout';
+import { LandingPage } from './pages/LandingPage';
+import { SimulatedDemoPage } from './pages/SimulatedDemoPage';
 import { AdvisoryHistoryTab } from './components/AdvisoryHistoryTab';
 import { FarmerApprovalModal } from './components/FarmerApprovalModal';
 import { FarmOnboarding } from './components/FarmOnboarding';
@@ -152,7 +163,13 @@ function loadInitialState(): ArvumStoreState {
   };
 }
 
-export default function App() {
+function DashboardApp({
+  forceOnboarding = false,
+  onOnboardingComplete,
+}: {
+  forceOnboarding?: boolean;
+  onOnboardingComplete?: () => void;
+}) {
   const [store, setStore] = useState<ArvumStoreState>(loadInitialState);
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
@@ -203,6 +220,7 @@ export default function App() {
     });
     setActiveTestPreset(null);
     setActiveTab('overview');
+    onOnboardingComplete?.();
   };
 
   const handleSaveFarm = (updatedFarm: FarmProfile) => {
@@ -503,7 +521,7 @@ export default function App() {
     setApprovalFieldId(null);
   };
 
-  if (!store.farm) {
+  if (!store.farm || forceOnboarding) {
     return <FarmOnboarding onComplete={handleCompleteOnboarding} />;
   }
 
@@ -632,5 +650,84 @@ export default function App() {
         onClose={() => setApprovalFieldId(null)}
       />
     </div>
+  );
+}
+
+
+// Public routes are deliberately kept outside DashboardApp. This means the
+// landing page and public demo never mount the persistence-owning dashboard.
+
+function getCurrentRoute(): AppRoute {
+  return readRoute(window.location);
+}
+
+export default function App() {
+  const [route, setRoute] = useState<AppRoute>(getCurrentRoute);
+
+  const syncRoute = useCallback(() => {
+    setRoute(getCurrentRoute());
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, [syncRoute]);
+
+  useEffect(() => {
+    if (route.path === '/' && route.section) {
+      const id = route.section;
+      window.requestAnimationFrame(() => {
+        document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+  }, [route.path, route.section]);
+
+  const routeKind = classifyRoute(route.path);
+  const protocol =
+    typeof window === 'undefined' ? 'https:' : window.location.protocol;
+
+  const handleOnboardingComplete = useCallback(() => {
+    if (classifyRoute(getCurrentRoute().path) === 'app_onboarding') {
+      navigateToRoute(ONBOARDING_COMPLETION_ROUTE, { replace: true });
+    }
+  }, []);
+
+  if (routeKind === 'demo') return <SimulatedDemoPage />;
+  if (routeKind === 'landing') return <LandingPage />;
+  if (routeKind === 'app_dashboard' || routeKind === 'app_onboarding') {
+    return (
+      <DashboardApp
+        forceOnboarding={routeKind === 'app_onboarding'}
+        onOnboardingComplete={handleOnboardingComplete}
+      />
+    );
+  }
+
+  return (
+    <PublicLayout currentPath={route.path} showMobileSectionNav={false}>
+      <main id="main-content" className="grid min-h-[60vh] place-items-center px-6 py-16">
+        <div className="max-w-md text-center">
+          <p className="text-sm font-semibold uppercase tracking-[0.18em] text-emerald-800">
+            ARVUM
+          </p>
+          <h1 className="mt-3 font-display text-3xl font-bold text-slate-900">
+            Page not found
+          </h1>
+          <p className="mt-3 text-slate-600">
+            The page you requested (<span className="font-mono text-sm">{route.path}</span>) does not exist.
+          </p>
+          <a
+            className="mt-6 inline-flex rounded-full bg-emerald-900 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-emerald-700"
+            href={appRouteHref('/', protocol)}
+          >
+            Return to ARVUM
+          </a>
+        </div>
+      </main>
+    </PublicLayout>
   );
 }

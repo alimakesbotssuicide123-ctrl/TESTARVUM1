@@ -1,0 +1,764 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ARVUM 2.2 — Agricultural Logic Audit & Precision Irrigation</title>
+    <meta
+      name="description"
+      content="ARVUM 2.2 standalone precision irrigation advisory platform with variety-aware Thompson Seedless Kc profiles, FAO-56 ETo/ETc calculation, 4-state calibration matrix, and automated validation suite."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            fontFamily: {
+              display: ['"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
+              sans: ['"DM Sans"', 'system-ui', 'sans-serif'],
+              mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace'],
+            },
+          },
+        },
+      };
+    </script>
+    <style>
+      body { font-family: 'DM Sans', system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; -webkit-font-smoothing: antialiased; }
+      .arvum-slider { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 9999px; background: #e2e8f0; outline: none; cursor: pointer; }
+      .arvum-slider:disabled { opacity: 0.45; cursor: not-allowed; }
+      .arvum-slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 16px; height: 16px; border-radius: 9999px; background: #064e3b; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(15,23,42,.25); cursor: pointer; }
+      .arvum-slider::-moz-range-thumb { width: 16px; height: 16px; border-radius: 9999px; background: #064e3b; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(15,23,42,.25); cursor: pointer; }
+      @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; } }
+    </style>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+      const { useState, useEffect, useMemo } = React;
+
+      // =========================================================================
+      // ARVUM 2.2 CONSTANTS & VARIETY-AWARE BENCHMARK DATABASE
+      // =========================================================================
+      const STORAGE_KEY = 'arvum_v2_state';
+      const BENCHMARK_DEMO_TAG = '[Demonstration Benchmark]';
+      const BENCHMARK_FAO_TAG = '[FAO-56 Literature Derived]';
+      const BENCHMARK_PROVISIONAL_TAG = '[Provisional]';
+      const GENERAL_GRAPE_FALLBACK_LABEL = '[General Grape Benchmark - Variety Specific Calibration Pending]';
+
+      const ET_FALLBACK_MESSAGE = 'ETo data unavailable. Falling back safely to Static Soil Depletion Threshold.';
+      const UNCALIBRATED_WARNING = 'Uncalibrated sensor; raw ADC cannot reliably determine moisture percentage';
+      const RAIN_HOLD_MESSAGE = 'Expected effective precipitation will replenish root zone';
+
+      const EFFECTIVE_RAIN_HOLD_THRESHOLD_MM = 5.0;
+      const LIGHT_RAIN_IGNORE_THRESHOLD_MM = 2.0;
+      const HIGH_ETC_THRESHOLD_MM_DAY = 6.0;
+      const PRE_STRESS_MARGIN_PCT = 3;
+      const SENSOR_FAULT_LOW_ADC = 50;
+      const SENSOR_FAULT_HIGH_ADC = 4050;
+      const DEFAULT_DRY_ADC = 3400;
+      const DEFAULT_WET_ADC = 900;
+
+      const GROWTH_STAGES = ['Initial', 'Vegetative', 'Flowering/Fruit Set', 'Ripening'];
+      const SOIL_TYPES = ['Clay/Vertisol', 'Loamy', 'Silty', 'Sandy', 'Mixed'];
+      const DATA_SOURCES = ['Simulated Probe', 'Manual Entry', 'Live ESP32 Pin'];
+      const AREA_UNITS = ['Hectares', 'Acres'];
+      const CALIBRATION_OPTIONS = ['CALIBRATED', 'CALIBRATION_IN_PROGRESS', 'UNCALIBRATED', 'SENSOR_FAULT'];
+
+      const SOIL_BENCHMARKS = {
+        'Clay/Vertisol': { soilType: 'Clay/Vertisol', label: 'Black Clay / Vertisol (Nashik Standard)', fcPct: 42, pwpPct: 22, awcPct: 20, infiltrationFactor: 0.65, drainageClass: 'Slow to Moderate', benchmarkTag: BENCHMARK_DEMO_TAG, note: 'High water-holding capacity; lower infiltration (0.65) due to runoff on heavier clay.' },
+        Loamy: { soilType: 'Loamy', label: 'Loam (Balanced Vineyard Soil)', fcPct: 32, pwpPct: 14, awcPct: 18, infiltrationFactor: 0.78, drainageClass: 'Well-drained', benchmarkTag: BENCHMARK_DEMO_TAG, note: 'Balanced retention and aeration suitable for drip-irrigated vineyards and orchards.' },
+        Silty: { soilType: 'Silty', label: 'Silty Loam', fcPct: 34, pwpPct: 15, awcPct: 19, infiltrationFactor: 0.72, drainageClass: 'Moderate', benchmarkTag: BENCHMARK_DEMO_TAG, note: 'Good available water capacity; monitor infiltration under heavy rainfall.' },
+        Sandy: { soilType: 'Sandy', label: 'Sandy / Shallow Red Soil', fcPct: 18, pwpPct: 7, awcPct: 11, infiltrationFactor: 0.85, drainageClass: 'Rapid / Fast', benchmarkTag: BENCHMARK_DEMO_TAG, note: 'Low retention and rapid infiltration (0.85); 25% VWC exceeds field capacity.' },
+        Mixed: { soilType: 'Mixed', label: 'Mixed / Unclassified Texture', fcPct: 30, pwpPct: 14, awcPct: 16, infiltrationFactor: 0.75, drainageClass: 'Moderate', benchmarkTag: BENCHMARK_PROVISIONAL_TAG, note: 'Provisional composite benchmark until a laboratory soil texture test is recorded.' },
+      };
+
+      const CROP_BENCHMARKS = {
+        Grapes: {
+          cropType: 'Grapes',
+          defaultVariety: 'Thompson Seedless',
+          varieties: {
+            'Thompson Seedless': {
+              varietyName: 'Thompson Seedless',
+              profileLabel: 'Nashik Table Grape Profile [FAO-56 Literature Derived]',
+              canopyNote: 'Larger overhead/Y-trellis canopy and berry-bulking water demand vs generic wine grapes.',
+              isVarietySpecific: true,
+              frameworkReference: 'FAO-56 Table Grape Adaptation · Nashik Region',
+              stages: {
+                Initial: { stage: 'Initial', displayLabel: 'Shoot Growth', madMinPct: 30, madMaxPct: 35, madTargetPct: 35, kcValue: 0.45, kcMin: 0.4, kcMax: 0.5, benchmarkTag: BENCHMARK_FAO_TAG },
+                Vegetative: { stage: 'Vegetative', displayLabel: 'Vegetative Stage', madMinPct: 30, madMaxPct: 35, madTargetPct: 35, kcValue: 0.7, kcMin: 0.6, kcMax: 0.8, benchmarkTag: BENCHMARK_FAO_TAG },
+                'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Berry Bulking / Development', madMinPct: 30, madMaxPct: 40, madTargetPct: 35, kcValue: 0.9, kcMin: 0.85, kcMax: 0.95, benchmarkTag: BENCHMARK_FAO_TAG },
+                Ripening: { stage: 'Ripening', displayLabel: 'Ripening / Harvest', madMinPct: 20, madMaxPct: 25, madTargetPct: 25, kcValue: 0.55, kcMin: 0.45, kcMax: 0.65, benchmarkTag: BENCHMARK_FAO_TAG },
+              },
+            },
+            'Cabernet Sauvignon': {
+              varietyName: 'Cabernet Sauvignon',
+              profileLabel: 'Generic Wine Grape Profile [FAO-56 Literature Derived]',
+              canopyNote: 'Smaller VSP canopy; lower Kc reflecting regulated deficit tolerance.',
+              isVarietySpecific: true,
+              frameworkReference: 'FAO-56 Wine Grape Baseline',
+              stages: {
+                Initial: { stage: 'Initial', displayLabel: 'Shoot Growth', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.3, kcMin: 0.25, kcMax: 0.35, benchmarkTag: BENCHMARK_FAO_TAG },
+                Vegetative: { stage: 'Vegetative', displayLabel: 'Vegetative Stage', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.5, kcMin: 0.45, kcMax: 0.55, benchmarkTag: BENCHMARK_FAO_TAG },
+                'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Berry Development', madMinPct: 40, madMaxPct: 50, madTargetPct: 45, kcValue: 0.7, kcMin: 0.65, kcMax: 0.75, benchmarkTag: BENCHMARK_FAO_TAG },
+                Ripening: { stage: 'Ripening', displayLabel: 'Veraison / Ripening', madMinPct: 40, madMaxPct: 50, madTargetPct: 45, kcValue: 0.45, kcMin: 0.4, kcMax: 0.5, benchmarkTag: BENCHMARK_FAO_TAG },
+              },
+            },
+          },
+          genericProfile: {
+            varietyName: 'Generic Grape',
+            profileLabel: GENERAL_GRAPE_FALLBACK_LABEL,
+            canopyNote: 'Fallback general grape benchmark pending variety-specific calibration.',
+            isVarietySpecific: false,
+            frameworkReference: 'General Grape Fallback [Provisional]',
+            stages: {
+              Initial: { stage: 'Initial', displayLabel: 'Shoot Growth', madMinPct: 30, madMaxPct: 40, madTargetPct: 35, kcValue: 0.35, kcMin: 0.3, kcMax: 0.4, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+              Vegetative: { stage: 'Vegetative', displayLabel: 'Vegetative Stage', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.55, kcMin: 0.45, kcMax: 0.65, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+              'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Berry Development', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.72, kcMin: 0.65, kcMax: 0.8, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+              Ripening: { stage: 'Ripening', displayLabel: 'Ripening / Harvest', madMinPct: 30, madMaxPct: 40, madTargetPct: 35, kcValue: 0.48, kcMin: 0.4, kcMax: 0.55, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+            },
+          },
+        },
+        Pomegranate: {
+          cropType: 'Pomegranate',
+          defaultVariety: 'Bhagwa',
+          varieties: {
+            Bhagwa: {
+              varietyName: 'Bhagwa',
+              profileLabel: 'Bhagwa Orchard Profile [Demonstration Benchmark]',
+              canopyNote: 'Moderate evergreen shrub canopy managed with drip emitters.',
+              isVarietySpecific: true,
+              frameworkReference: 'Demonstration Adaptation · FAO-56 Structure',
+              stages: {
+                Initial: { stage: 'Initial', displayLabel: 'New Flush / Initial', madMinPct: 35, madMaxPct: 40, madTargetPct: 40, kcValue: 0.45, kcMin: 0.4, kcMax: 0.5, benchmarkTag: BENCHMARK_DEMO_TAG },
+                Vegetative: { stage: 'Vegetative', displayLabel: 'Vegetative Growth', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.62, kcMin: 0.55, kcMax: 0.7, benchmarkTag: BENCHMARK_DEMO_TAG },
+                'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Flowering / Fruit Set', madMinPct: 30, madMaxPct: 35, madTargetPct: 35, kcValue: 0.82, kcMin: 0.75, kcMax: 0.9, benchmarkTag: BENCHMARK_DEMO_TAG },
+                Ripening: { stage: 'Ripening', displayLabel: 'Fruit Maturity / Ripening', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.58, kcMin: 0.5, kcMax: 0.65, benchmarkTag: BENCHMARK_DEMO_TAG },
+              },
+            },
+          },
+          genericProfile: {
+            varietyName: 'Generic Pomegranate',
+            profileLabel: '[Demonstration Benchmark - Variety Calibration Pending]',
+            canopyNote: 'Provisional orchard baseline.',
+            isVarietySpecific: false,
+            frameworkReference: 'Demonstration Benchmark',
+            stages: {
+              Initial: { stage: 'Initial', displayLabel: 'Initial', madMinPct: 35, madMaxPct: 40, madTargetPct: 40, kcValue: 0.45, kcMin: 0.4, kcMax: 0.5, benchmarkTag: BENCHMARK_DEMO_TAG },
+              Vegetative: { stage: 'Vegetative', displayLabel: 'Vegetative', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.62, kcMin: 0.55, kcMax: 0.7, benchmarkTag: BENCHMARK_DEMO_TAG },
+              'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Flowering / Fruit Set', madMinPct: 30, madMaxPct: 35, madTargetPct: 35, kcValue: 0.82, kcMin: 0.75, kcMax: 0.9, benchmarkTag: BENCHMARK_DEMO_TAG },
+              Ripening: { stage: 'Ripening', displayLabel: 'Ripening', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.58, kcMin: 0.5, kcMax: 0.65, benchmarkTag: BENCHMARK_DEMO_TAG },
+            },
+          },
+        },
+        Onion: {
+          cropType: 'Onion',
+          defaultVariety: 'Nashik Red (N-53)',
+          varieties: {
+            'Nashik Red (N-53)': {
+              varietyName: 'Nashik Red (N-53)',
+              profileLabel: 'Nashik Red Onion Profile [FAO-56 Literature Derived]',
+              canopyNote: 'Shallow fibrous root system requiring frequent lighter irrigation.',
+              isVarietySpecific: true,
+              frameworkReference: 'FAO-56 Vegetable Adaptation',
+              stages: {
+                Initial: { stage: 'Initial', displayLabel: 'Transplant Establishment', madMinPct: 25, madMaxPct: 30, madTargetPct: 30, kcValue: 0.52, kcMin: 0.45, kcMax: 0.6, benchmarkTag: BENCHMARK_FAO_TAG },
+                Vegetative: { stage: 'Vegetative', displayLabel: 'Leaf Development', madMinPct: 25, madMaxPct: 30, madTargetPct: 28, kcValue: 0.8, kcMin: 0.7, kcMax: 0.9, benchmarkTag: BENCHMARK_FAO_TAG },
+                'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Bulb Formation', madMinPct: 25, madMaxPct: 30, madTargetPct: 25, kcValue: 1.0, kcMin: 0.95, kcMax: 1.05, benchmarkTag: BENCHMARK_FAO_TAG },
+                Ripening: { stage: 'Ripening', displayLabel: 'Maturity / Curing', madMinPct: 40, madMaxPct: 50, madTargetPct: 45, kcValue: 0.7, kcMin: 0.65, kcMax: 0.75, benchmarkTag: BENCHMARK_FAO_TAG },
+              },
+            },
+          },
+          genericProfile: {
+            varietyName: 'Generic Onion',
+            profileLabel: '[Provisional - Onion Variety Calibration Pending]',
+            canopyNote: 'Provisional onion baseline.',
+            isVarietySpecific: false,
+            frameworkReference: 'FAO-56 Generic Onion',
+            stages: {
+              Initial: { stage: 'Initial', displayLabel: 'Initial', madMinPct: 25, madMaxPct: 30, madTargetPct: 30, kcValue: 0.52, kcMin: 0.45, kcMax: 0.6, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+              Vegetative: { stage: 'Vegetative', displayLabel: 'Vegetative', madMinPct: 25, madMaxPct: 30, madTargetPct: 28, kcValue: 0.8, kcMin: 0.7, kcMax: 0.9, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+              'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Bulb Formation', madMinPct: 25, madMaxPct: 30, madTargetPct: 25, kcValue: 1.0, kcMin: 0.95, kcMax: 1.05, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+              Ripening: { stage: 'Ripening', displayLabel: 'Ripening', madMinPct: 40, madMaxPct: 50, madTargetPct: 45, kcValue: 0.7, kcMin: 0.65, kcMax: 0.75, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+            },
+          },
+        },
+        Other: {
+          cropType: 'Other',
+          defaultVariety: 'Custom Variety',
+          varieties: {},
+          genericProfile: {
+            varietyName: 'Custom Crop',
+            profileLabel: '[Provisional - Custom Crop Calibration Pending]',
+            canopyNote: 'Generic fallback profile.',
+            isVarietySpecific: false,
+            frameworkReference: 'Provisional Baseline',
+            stages: {
+              Initial: { stage: 'Initial', displayLabel: 'Initial Stage', madMinPct: 30, madMaxPct: 35, madTargetPct: 35, kcValue: 0.45, kcMin: 0.4, kcMax: 0.5, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+              Vegetative: { stage: 'Vegetative', displayLabel: 'Vegetative Stage', madMinPct: 35, madMaxPct: 40, madTargetPct: 38, kcValue: 0.7, kcMin: 0.6, kcMax: 0.8, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+              'Flowering/Fruit Set': { stage: 'Flowering/Fruit Set', displayLabel: 'Flowering / Fruit Set', madMinPct: 30, madMaxPct: 35, madTargetPct: 35, kcValue: 0.9, kcMin: 0.8, kcMax: 1.0, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+              Ripening: { stage: 'Ripening', displayLabel: 'Ripening / Harvest', madMinPct: 35, madMaxPct: 45, madTargetPct: 40, kcValue: 0.62, kcMin: 0.55, kcMax: 0.7, benchmarkTag: BENCHMARK_PROVISIONAL_TAG },
+            },
+          },
+        },
+      };
+
+      const WEATHER_PRESETS = {
+        dry: { preset: 'dry', weatherAvailable: true, rainfallMm: 0, temperatureC: 32, tempMinC: 24, tempMaxC: 39, humidityPct: 46, windSpeedKmh: 15, solarRadiationMJm2: 33, conditions: 'Dry / Partly Cloudy', stationLabel: 'Simulated Nashik Station · Prototype Weather' },
+        heatwave: { preset: 'heatwave', weatherAvailable: true, rainfallMm: 0, temperatureC: 37, tempMinC: 26, tempMaxC: 44, humidityPct: 26, windSpeedKmh: 22, solarRadiationMJm2: 36, conditions: 'Hot & Windy (High ETc)', stationLabel: 'Simulated Nashik Station · High Demand' },
+        drizzle: { preset: 'drizzle', weatherAvailable: true, rainfallMm: 1.5, temperatureC: 29, tempMinC: 24, tempMaxC: 33, humidityPct: 68, windSpeedKmh: 14, solarRadiationMJm2: 28, conditions: 'Light Drizzle (< 2 mm)', stationLabel: 'Simulated Nashik Station · Prototype Weather' },
+        heavy_rain: { preset: 'heavy_rain', weatherAvailable: true, rainfallMm: 12, temperatureC: 25, tempMinC: 22, tempMaxC: 28, humidityPct: 86, windSpeedKmh: 24, solarRadiationMJm2: 22, conditions: 'Heavy Rain Forecast', stationLabel: 'Simulated Nashik Station · Prototype Weather' },
+        incomplete: { preset: 'incomplete', weatherAvailable: false, rainfallMm: null, temperatureC: null, tempMinC: null, tempMaxC: null, humidityPct: null, windSpeedKmh: null, solarRadiationMJm2: null, conditions: 'Forecast Unavailable', stationLabel: 'Simulated Weather Feed · Data Incomplete' },
+      };
+
+      const ENGINE_TEST_PRESETS = [
+        { id: 'sensor_uncalibrated', title: 'Uncalibrated Sensor', expectedOutcome: 'REVIEW', summary: 'Sets Block A to UNCALIBRATED; forces REVIEW warning.' },
+        { id: 'sensor_fault_adc', title: 'Sensor Fault (ADC < 50)', expectedOutcome: 'REVIEW', summary: 'ADC drops to 18 (wire fault); forces REVIEW.' },
+        { id: 'high_etc_pre_stress', title: 'High ETc Pre-Stress (>6 mm/d)', expectedOutcome: 'IRRIGATE', summary: 'Hot dry weather + Berry Bulking Thompson Seedless escalates near-MAD plot.' },
+        { id: 'low_moisture_heavy_rain', title: 'Heavy Rain (12 mm → 7.8 mm Eff.)', expectedOutcome: 'WAIT', summary: 'Clay infiltration 0.65 yields 7.8 mm ≥ 5 mm; triggers WAIT.' },
+        { id: 'sandy_vs_clay_contrast', title: 'Sandy vs Clay Contrast (25%)', expectedOutcome: 'CONTRAST', summary: '25% VWC yields IRRIGATE in Black Clay and WAIT in Sandy Soil.' },
+        { id: 'incomplete_weather', title: 'Incomplete Weather Fallback', expectedOutcome: 'IRRIGATE', summary: 'No ETc fabricated; falls back to Static Soil Depletion Threshold.' },
+      ];
+
+      // =========================================================================
+      // ARVUM 2.2 ENGINE (VARIETY-AWARE Kc, ETo/ETc, CALIBRATION MATRIX, RAIN)
+      // =========================================================================
+      function moistureToDemoAdc(moisture, dryAdc = DEFAULT_DRY_ADC, wetAdc = DEFAULT_WET_ADC) {
+        const clamped = Math.max(0, Math.min(100, Number(moisture) || 0));
+        return Math.round(dryAdc - (clamped / 100) * (dryAdc - wetAdc));
+      }
+      function getSoilBenchmark(soilType) { return SOIL_BENCHMARKS[soilType] || SOIL_BENCHMARKS.Mixed; }
+      function getCropBenchmark(cropType) {
+        const k = Object.keys(CROP_BENCHMARKS).find((x) => x.toLowerCase() === String(cropType || '').toLowerCase());
+        return k ? CROP_BENCHMARKS[k] : CROP_BENCHMARKS.Other;
+      }
+      function resolveVarietyProfile(cropType, variety) {
+        const crop = getCropBenchmark(cropType);
+        const vKey = Object.keys(crop.varieties).find((k) => k.toLowerCase() === String(variety || '').trim().toLowerCase());
+        return vKey ? crop.varieties[vKey] : crop.genericProfile;
+      }
+      function getSuggestedThreshold(cropType, stage, variety) {
+        const profile = variety ? resolveVarietyProfile(cropType, variety) : resolveVarietyProfile(cropType, getCropBenchmark(cropType).defaultVariety);
+        return profile.stages[stage].madTargetPct;
+      }
+      function classifySoilPh(ph) {
+        if (ph === null || ph === undefined || Number.isNaN(ph)) return 'Not specified';
+        if (ph < 6.5) return 'Acidic';
+        if (ph <= 7.5) return 'Neutral';
+        return 'Alkaline';
+      }
+      function convertAreaToHectares(val, unit) { return !Number.isFinite(val) || val < 0 ? 0 : (unit === 'Acres' ? val * 0.404686 : val); }
+      function getEffectiveSensorStatus(field, mode) {
+        if (field.sensorStatus === 'fault' || field.calibrationStatus === 'SENSOR_FAULT') return 'fault';
+        if (mode === 'live' && field.dataSource === 'Live ESP32 Pin') return 'offline';
+        return 'nominal';
+      }
+      function getDataSourceTag(src, mode) {
+        if (mode === 'manual') return '[MANUAL ENTRY]';
+        if (mode === 'simulation') return '[SIMULATED]';
+        if (src === 'Live ESP32 Pin') return '[LIVE SENSOR]';
+        if (src === 'Manual Entry') return '[MANUAL ENTRY]';
+        return '[SIMULATED]';
+      }
+      function getDataConfidenceLabel(src, mode, eff, calStatus) {
+        if (mode === 'manual' || src === 'Manual Entry') return '[Manual Entry]';
+        if (mode === 'live' && src === 'Live ESP32 Pin' && eff === 'nominal' && calStatus === 'CALIBRATED') return '[Verified Local Sensor]';
+        return '[Simulated Mode]';
+      }
+      function deriveCalibrationStatus({ calibrationStatus, sensorCalibrated, sensorStatus, adcValue, dryAdcRef, wetAdcRef, dataSource }) {
+        if (sensorStatus === 'fault') return 'SENSOR_FAULT';
+        if (dataSource !== 'Manual Entry' && adcValue !== null && adcValue !== undefined && (adcValue < SENSOR_FAULT_LOW_ADC || adcValue > SENSOR_FAULT_HIGH_ADC)) return 'SENSOR_FAULT';
+        if (calibrationStatus) return calibrationStatus;
+        if (sensorCalibrated === false) return 'UNCALIBRATED';
+        const hasDry = dryAdcRef !== null && dryAdcRef !== undefined;
+        const hasWet = wetAdcRef !== null && wetAdcRef !== undefined;
+        if ((hasDry && !hasWet) || (!hasDry && hasWet)) return 'CALIBRATION_IN_PROGRESS';
+        return 'CALIBRATED';
+      }
+      function calculateReferenceETo(weather) {
+        if (!weather.weatherAvailable || weather.temperatureC === null || weather.humidityPct === null || weather.windSpeedKmh === null) return null;
+        const tMean = weather.temperatureC;
+        const tMax = weather.tempMaxC ?? tMean + 5.5;
+        const tMin = weather.tempMinC ?? tMean - 5.5;
+        const dT = Math.max(1, tMax - tMin);
+        const ra = weather.solarRadiationMJm2 ?? 32;
+        const etoRad = 0.0023 * (tMean + 17.8) * Math.sqrt(dT) * (ra / 2.45);
+        const vpdWindFactor = 1 + ((50 - weather.humidityPct) / 100) * 0.35 + ((weather.windSpeedKmh - 10) / 30) * 0.12;
+        return Math.round(etoRad * Math.max(0.75, Math.min(1.35, vpdWindFactor)) * 100) / 100;
+      }
+
+      function synthesizeFieldDecision(input) {
+        const dryAdcRef = input.dryAdcRef !== undefined ? input.dryAdcRef : DEFAULT_DRY_ADC;
+        const wetAdcRef = input.wetAdcRef !== undefined ? input.wetAdcRef : DEFAULT_WET_ADC;
+        const resolvedAdc = input.adcValue !== undefined ? input.adcValue : (input.sensorStatus === 'offline' ? null : moistureToDemoAdc(input.moisture, dryAdcRef ?? DEFAULT_DRY_ADC, wetAdcRef ?? DEFAULT_WET_ADC));
+        const calibrationStatus = deriveCalibrationStatus({ ...input, adcValue: resolvedAdc, dryAdcRef, wetAdcRef });
+        const issues = [];
+        if (input.sensorStatus === 'offline') issues.push('Sensor offline or not paired with an ESP32 hardware device.');
+        if (calibrationStatus === 'SENSOR_FAULT') {
+          issues.push(resolvedAdc !== null && (resolvedAdc < SENSOR_FAULT_LOW_ADC || resolvedAdc > SENSOR_FAULT_HIGH_ADC)
+            ? `SENSOR_FAULT: Raw ADC (${resolvedAdc}) out of safe operating range (${SENSOR_FAULT_LOW_ADC}–${SENSOR_FAULT_HIGH_ADC}); wire shorted or disconnected.`
+            : 'SENSOR_FAULT: Hardware fault / disconnected wire flagged; inspect probe.');
+        } else if (calibrationStatus === 'UNCALIBRATED') {
+          issues.push(UNCALIBRATED_WARNING);
+        } else if (calibrationStatus === 'CALIBRATION_IN_PROGRESS') {
+          issues.push(`CALIBRATION_IN_PROGRESS: One reference point set; awaiting ${dryAdcRef === null ? 'Dry air (0%)' : 'Wet saturated (100%)'} ADC calibration point.`);
+        }
+        if (Number.isNaN(input.moisture) || input.moisture <= 5 || input.moisture >= 95) {
+          issues.push(`Moisture reading (${input.moisture}%) falls outside plausible field bounds (>5% and <95%).`);
+        }
+        const dataIntegrity = {
+          valid: issues.length === 0, adcValue: resolvedAdc, dryAdcRef, wetAdcRef, calibrationStatus,
+          calibrated: calibrationStatus === 'CALIBRATED', effectiveSensorStatus: input.sensorStatus,
+          dataConfidenceLabel: getDataConfidenceLabel(input.dataSource, input.systemMode, input.sensorStatus, calibrationStatus), issues,
+        };
+
+        const sb = getSoilBenchmark(input.soilType);
+        const awc = Math.max(1, sb.fcPct - sb.pwpPct);
+        const depletionPctOfAWC = Math.round(Math.max(0, Math.min(100, ((sb.fcPct - input.moisture) / awc) * 100)));
+        const moistureZone = input.moisture >= sb.fcPct ? 'Saturated / Above FC' : (depletionPctOfAWC >= 60 ? 'Critical Deficit' : (depletionPctOfAWC >= 30 ? 'Depleting' : 'Adequate'));
+        const phValue = input.soilPh === undefined || input.soilPh === null || Number.isNaN(input.soilPh) ? null : input.soilPh;
+        const phClass = classifySoilPh(phValue);
+        const soilIntelligence = {
+          soilType: sb.soilType, fcPct: sb.fcPct, pwpPct: sb.pwpPct, awcPct: sb.awcPct, infiltrationFactor: sb.infiltrationFactor,
+          currentMoisturePct: input.moisture, depletionPctOfAWC, moistureZone, phValue,
+          phDiagnosticNote: phValue === null ? 'Not recorded. Soil pH is diagnostic only and never triggers irrigation.' : `pH ${phValue} (${phClass}) — soil health diagnostic only; never triggers irrigation.`,
+          benchmarkTag: sb.benchmarkTag,
+        };
+
+        const vp = resolveVarietyProfile(input.cropType, input.variety);
+        const stB = vp.stages[input.growthStage] || vp.stages.Vegetative;
+        const madTargetPct = input.madOverridePct !== undefined && Number.isFinite(input.madOverridePct) ? Math.max(10, Math.min(80, Math.round(input.madOverridePct))) : stB.madTargetPct;
+        const cropIntelligence = {
+          cropType: input.cropType, variety: input.variety || vp.varietyName, varietyProfileLabel: vp.profileLabel,
+          isVarietySpecific: vp.isVarietySpecific, stageDisplayLabel: stB.displayLabel,
+          madMinPct: stB.madMinPct, madMaxPct: stB.madMaxPct, madTargetPct,
+          kcValue: stB.kcValue, kcMin: stB.kcMin, kcMax: stB.kcMax, benchmarkTag: stB.benchmarkTag,
+        };
+
+        const etoMmDay = calculateReferenceETo(input.weather);
+        let weatherIntelligence;
+        if (!input.weather.weatherAvailable || input.weather.rainfallMm === null || etoMmDay === null) {
+          weatherIntelligence = {
+            weatherAvailable: false, etAvailable: false, etoMmDay: null, etcMmDay: null, highEtcEscalationEligible: false,
+            etFallbackNote: ET_FALLBACK_MESSAGE, rainfallMm: null, infiltrationFactor: sb.infiltrationFactor,
+            effectiveRainfallMm: null, rainHoldTriggered: false, lightRainIgnored: false, impactSummary: ET_FALLBACK_MESSAGE,
+          };
+        } else {
+          const etcMmDay = Math.round(cropIntelligence.kcValue * etoMmDay * 100) / 100;
+          const highEtcEscalationEligible = etcMmDay > HIGH_ETC_THRESHOLD_MM_DAY;
+          const effectiveRainfallMm = Math.round(input.weather.rainfallMm * sb.infiltrationFactor * 100) / 100;
+          const rainHoldTriggered = effectiveRainfallMm >= EFFECTIVE_RAIN_HOLD_THRESHOLD_MM;
+          const lightRainIgnored = input.weather.rainfallMm > 0 && input.weather.rainfallMm < LIGHT_RAIN_IGNORE_THRESHOLD_MM;
+          weatherIntelligence = {
+            weatherAvailable: true, etAvailable: true, etoMmDay, etcMmDay, highEtcEscalationEligible, etFallbackNote: null,
+            rainfallMm: input.weather.rainfallMm, infiltrationFactor: sb.infiltrationFactor, effectiveRainfallMm, rainHoldTriggered, lightRainIgnored,
+            impactSummary: rainHoldTriggered
+              ? `${input.weather.rainfallMm} mm × ${sb.infiltrationFactor} (${input.soilType}) = ${effectiveRainfallMm} mm effective rain (≥${EFFECTIVE_RAIN_HOLD_THRESHOLD_MM} mm). ${RAIN_HOLD_MESSAGE}.`
+              : lightRainIgnored
+              ? `Light rain (${input.weather.rainfallMm} mm < ${LIGHT_RAIN_IGNORE_THRESHOLD_MM} mm) yields ${effectiveRainfallMm} mm effective; does not override urgent irrigation.`
+              : `ETo ${etoMmDay} mm/day × Kc ${cropIntelligence.kcValue.toFixed(2)} = ETc ${etcMmDay} mm/day${highEtcEscalationEligible ? ' (High demand > 6 mm/day)' : ''}.`,
+          };
+        }
+
+        const missingVariables = [];
+        if (!weatherIntelligence.weatherAvailable) missingVariables.push('Weather forecast / temperature / humidity / wind (ETo unavailable)');
+        if (!dataIntegrity.calibrated) missingVariables.push(`Sensor calibration (${dataIntegrity.calibrationStatus})`);
+        if (soilIntelligence.phValue === null) missingVariables.push('Soil pH (optional diagnostic)');
+        const uncertainties = [`${cropIntelligence.benchmarkTag} & ${soilIntelligence.benchmarkTag} — Values derive from FAO-56 literature structure or demonstration defaults; local calibration pending.`];
+        if (!cropIntelligence.isVarietySpecific) uncertainties.push(cropIntelligence.varietyProfileLabel);
+        if (weatherIntelligence.etFallbackNote) uncertainties.push(weatherIntelligence.etFallbackNote);
+        if (dataIntegrity.dataConfidenceLabel === '[Simulated Mode]') uncertainties.push('Simulated prototype readings — no live ESP32 hardware connected.');
+
+        if (!dataIntegrity.valid) {
+          return { status: 'REVIEW', explanation: dataIntegrity.issues[0], nextStep: 'Complete dry/wet ADC calibration or inspect probe wiring (safe ADC 50–4050) before authorising irrigation.', triggeredRule: 1, ruleLabel: 'Gate 1 · Sensor Calibration & Integrity', diagnostics: { dataIntegrity, soilIntelligence, cropIntelligence, weatherIntelligence, missingVariables, uncertainties, preStressEscalated: false } };
+        }
+        if (weatherIntelligence.rainHoldTriggered) {
+          return { status: 'WAIT', explanation: `${RAIN_HOLD_MESSAGE} (${weatherIntelligence.rainfallMm} mm × ${weatherIntelligence.infiltrationFactor} = ${weatherIntelligence.effectiveRainfallMm} mm effective rain ≥ ${EFFECTIVE_RAIN_HOLD_THRESHOLD_MM} mm).`, nextStep: 'Hold irrigation and re-evaluate after forecast rainfall passes.', triggeredRule: 2, ruleLabel: 'Gate 2 · Effective Rainfall Override', diagnostics: { dataIntegrity, soilIntelligence, cropIntelligence, weatherIntelligence, missingVariables, uncertainties, preStressEscalated: false } };
+        }
+        if (soilIntelligence.depletionPctOfAWC >= cropIntelligence.madTargetPct) {
+          return {
+            status: 'IRRIGATE',
+            explanation: weatherIntelligence.etAvailable
+              ? `${soilIntelligence.soilType} depletion (${soilIntelligence.depletionPctOfAWC}% of AWC) meets/exceeds ${cropIntelligence.stageDisplayLabel} MAD (${cropIntelligence.madTargetPct}%). Daily ETc: ${weatherIntelligence.etcMmDay} mm/day.`
+              : `${soilIntelligence.soilType} depletion (${soilIntelligence.depletionPctOfAWC}% of AWC) exceeds Static MAD (${cropIntelligence.madTargetPct}%). ${ET_FALLBACK_MESSAGE}`,
+            nextStep: 'Farmer should review field conditions and click Review & Authorise.',
+            triggeredRule: 3, ruleLabel: 'Gate 3 · AWC Depletion vs Crop MAD', diagnostics: { dataIntegrity, soilIntelligence, cropIntelligence, weatherIntelligence, missingVariables, uncertainties, preStressEscalated: false },
+          };
+        }
+        if (weatherIntelligence.highEtcEscalationEligible && soilIntelligence.depletionPctOfAWC >= cropIntelligence.madTargetPct - PRE_STRESS_MARGIN_PCT) {
+          return {
+            status: 'IRRIGATE',
+            explanation: `Pre-stress escalation: High daily ETc (${weatherIntelligence.etcMmDay} mm/day > ${HIGH_ETC_THRESHOLD_MM_DAY} mm/day) with depletion (${soilIntelligence.depletionPctOfAWC}%) within ${PRE_STRESS_MARGIN_PCT}% of MAD (${cropIntelligence.madTargetPct}%).`,
+            nextStep: 'Review proactively before rapid evapotranspiration triggers stress.',
+            triggeredRule: 3, ruleLabel: 'Gate 3B · High-ETc Pre-Stress Escalation', diagnostics: { dataIntegrity, soilIntelligence, cropIntelligence, weatherIntelligence, missingVariables, uncertainties, preStressEscalated: true },
+          };
+        }
+        return {
+          status: 'WAIT',
+          explanation: soilIntelligence.currentMoisturePct >= soilIntelligence.fcPct
+            ? `${soilIntelligence.soilType} reading (${soilIntelligence.currentMoisturePct}%) is at/above Field Capacity (${soilIntelligence.fcPct}%) — no irrigation needed.`
+            : `${soilIntelligence.soilType} depletion (${soilIntelligence.depletionPctOfAWC}% of AWC) remains below MAD (${cropIntelligence.madTargetPct}%)${weatherIntelligence.etAvailable ? ` (ETc ${weatherIntelligence.etcMmDay} mm/day)` : ''}.`,
+          nextStep: 'Continue routine monitoring.',
+          triggeredRule: 4, ruleLabel: 'Gate 4 · Adequate Available Water', diagnostics: { dataIntegrity, soilIntelligence, cropIntelligence, weatherIntelligence, missingVariables, uncertainties, preStressEscalated: false },
+        };
+      }
+
+      function evaluateFieldRecord(field, weather, mode) {
+        return synthesizeFieldDecision({ ...field, sensorStatus: getEffectiveSensorStatus(field, mode), madOverridePct: field.baselineThreshold, weather, systemMode: mode });
+      }
+
+      function runValidationTestSuite() {
+        const thompson = synthesizeFieldDecision({ moisture: 30, adcValue: 2650, calibrationStatus: 'CALIBRATED', sensorStatus: 'nominal', soilType: 'Loamy', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Flowering/Fruit Set', weather: WEATHER_PRESETS.dry, dataSource: 'Simulated Probe', systemMode: 'simulation' }).diagnostics.cropIntelligence;
+        const generic = synthesizeFieldDecision({ moisture: 30, adcValue: 2650, calibrationStatus: 'CALIBRATED', sensorStatus: 'nominal', soilType: 'Loamy', cropType: 'Grapes', variety: 'Unknown Variety', growthStage: 'Flowering/Fruit Set', weather: WEATHER_PRESETS.dry, dataSource: 'Simulated Probe', systemMode: 'simulation' }).diagnostics.cropIntelligence;
+        const withW = synthesizeFieldDecision({ moisture: 28, adcValue: 2700, calibrationStatus: 'CALIBRATED', sensorStatus: 'nominal', soilType: 'Clay/Vertisol', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Flowering/Fruit Set', weather: WEATHER_PRESETS.heatwave, dataSource: 'Simulated Probe', systemMode: 'simulation' });
+        const noW = synthesizeFieldDecision({ moisture: 28, adcValue: 2700, calibrationStatus: 'CALIBRATED', sensorStatus: 'nominal', soilType: 'Clay/Vertisol', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Flowering/Fruit Set', weather: WEATHER_PRESETS.incomplete, dataSource: 'Simulated Probe', systemMode: 'simulation' });
+        const uncal = synthesizeFieldDecision({ moisture: 24, adcValue: 2800, dryAdcRef: null, wetAdcRef: null, calibrationStatus: 'UNCALIBRATED', sensorStatus: 'nominal', soilType: 'Clay/Vertisol', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Vegetative', weather: WEATHER_PRESETS.dry, dataSource: 'Simulated Probe', systemMode: 'simulation' });
+        const rain = synthesizeFieldDecision({ moisture: 24, adcValue: 2800, calibrationStatus: 'CALIBRATED', sensorStatus: 'nominal', soilType: 'Clay/Vertisol', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Vegetative', weather: WEATHER_PRESETS.heavy_rain, dataSource: 'Simulated Probe', systemMode: 'simulation' });
+        const irr = synthesizeFieldDecision({ moisture: 24, adcValue: 2800, calibrationStatus: 'CALIBRATED', sensorStatus: 'nominal', soilType: 'Clay/Vertisol', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Vegetative', weather: WEATHER_PRESETS.dry, dataSource: 'Simulated Probe', systemMode: 'simulation' });
+        const light = synthesizeFieldDecision({ moisture: 24, adcValue: 2800, calibrationStatus: 'CALIBRATED', sensorStatus: 'nominal', soilType: 'Clay/Vertisol', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Vegetative', weather: WEATHER_PRESETS.drizzle, dataSource: 'Simulated Probe', systemMode: 'simulation' });
+        const pre = synthesizeFieldDecision({ moisture: 26, adcValue: 2750, calibrationStatus: 'CALIBRATED', sensorStatus: 'nominal', soilType: 'Loamy', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Flowering/Fruit Set', weather: WEATHER_PRESETS.heatwave, dataSource: 'Simulated Probe', systemMode: 'simulation' });
+        const fault = synthesizeFieldDecision({ moisture: 35, adcValue: 18, calibrationStatus: 'CALIBRATED', sensorStatus: 'nominal', soilType: 'Loamy', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Vegetative', weather: WEATHER_PRESETS.dry, dataSource: 'Simulated Probe', systemMode: 'simulation' });
+        const states = new Set([irr.status, rain.status, uncal.status]);
+        return [
+          { id: 't1', title: 'Test 1 · Variety-Aware Kc (Thompson Seedless vs Generic Grape)', passed: thompson.isVarietySpecific && !generic.isVarietySpecific && thompson.kcValue > generic.kcValue, expected: 'Thompson Kc > Generic Kc + fallback label shown', actual: `Thompson Kc=${thompson.kcValue.toFixed(2)} vs Generic Kc=${generic.kcValue.toFixed(2)}`, detail: generic.varietyProfileLabel },
+          { id: 't2', title: 'Test 2 · ETc = Kc × ETo & Graceful Missing-Weather Fallback', passed: withW.diagnostics.weatherIntelligence.etAvailable && withW.diagnostics.weatherIntelligence.etcMmDay > 0 && noW.diagnostics.weatherIntelligence.etcMmDay === null, expected: 'Valid weather yields ETc > 0; missing weather logs fallback', actual: `ETc=${withW.diagnostics.weatherIntelligence.etcMmDay} mm/d · Missing ETc=null`, detail: noW.diagnostics.weatherIntelligence.etFallbackNote },
+          { id: 't3', title: 'Test 3 · UNCALIBRATED Sensor Forces REVIEW', passed: uncal.status === 'REVIEW' && uncal.explanation === UNCALIBRATED_WARNING, expected: 'Status REVIEW with uncalibrated warning', actual: `Status=${uncal.status}`, detail: uncal.explanation },
+          { id: 't4', title: 'Test 4 · Heavy Rain Effective Precipitation (12 mm × 0.65 Clay)', passed: rain.status === 'WAIT' && rain.diagnostics.weatherIntelligence.effectiveRainfallMm === 7.8, expected: 'Effective Rain = 7.8 mm ≥ 5 mm → WAIT', actual: `Eff=${rain.diagnostics.weatherIntelligence.effectiveRainfallMm} mm → ${rain.status}`, detail: rain.explanation },
+          { id: 't5', title: 'Test 5 · All Three Advisory States Produced', passed: states.has('IRRIGATE') && states.has('WAIT') && states.has('REVIEW'), expected: 'IRRIGATE, WAIT, REVIEW all reachable', actual: `Produced: ${Array.from(states).join(', ')}`, detail: 'Strict 3-state contract verified.' },
+          { id: 't6', title: 'Audit 6 · Light Drizzle (< 2 mm) Does Not Override Clay IRRIGATE', passed: light.status === 'IRRIGATE' && light.diagnostics.weatherIntelligence.lightRainIgnored, expected: '1.5 mm drizzle on dry Clay remains IRRIGATE', actual: `Status=${light.status}`, detail: light.diagnostics.weatherIntelligence.impactSummary },
+          { id: 't7', title: 'Audit 7 · High ETc (> 6 mm/day) Pre-Stress Escalation', passed: pre.status === 'IRRIGATE' && pre.diagnostics.preStressEscalated, expected: '33% depletion + ETc > 6 → IRRIGATE', actual: `ETc=${pre.diagnostics.weatherIntelligence.etcMmDay} mm/d → ${pre.status}`, detail: pre.explanation },
+          { id: 't8', title: 'Audit 8 · ADC < 50 / > 4050 Forces SENSOR_FAULT → REVIEW', passed: fault.status === 'REVIEW' && fault.diagnostics.dataIntegrity.calibrationStatus === 'SENSOR_FAULT', expected: 'ADC=18 → SENSOR_FAULT & REVIEW', actual: `Status=${fault.status}`, detail: fault.explanation },
+        ];
+      }
+
+      function getStatusStyles(status) {
+        if (status === 'IRRIGATE') return { label: 'IRRIGATE', text: 'text-[#064e3b]', bg: 'bg-emerald-50', border: 'border-emerald-200', accentHex: '#10b981', badgeBg: 'bg-emerald-100 text-[#064e3b] border-emerald-200' };
+        if (status === 'WAIT') return { label: 'WAIT', text: 'text-blue-900', bg: 'bg-blue-50', border: 'border-blue-200', accentHex: '#2563eb', badgeBg: 'bg-blue-100 text-blue-900 border-blue-200' };
+        return { label: 'REVIEW', text: 'text-amber-900', bg: 'bg-amber-50', border: 'border-amber-200', accentHex: '#d97706', badgeBg: 'bg-amber-100 text-amber-900 border-amber-200' };
+      }
+      function formatTime(d) { return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }); }
+      function createSampleFarm() { return { name: 'Patil Heritage Vineyards', country: 'India', state: 'Maharashtra', district: 'Nashik', village: 'Niphad', coordinates: '20.0757° N, 74.1112° E', totalAreaValue: 4.5, totalAreaUnit: 'Hectares', updatedAt: new Date().toLocaleString('en-IN') }; }
+      function createInitialDemoFields() {
+        const ts = formatTime(new Date());
+        return [
+          { id: 'fld-north-grapes', name: 'Block A - North Grapes', areaValue: 1.8, areaUnit: 'Hectares', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Vegetative', irrigationMethod: 'Drip', soilType: 'Clay/Vertisol', soilPh: 7.1, drainageNotes: 'Moderate drainage.', organicMatterNotes: 'FYM compost.', dataSource: 'Simulated Probe', esp32Pin: 'GPIO 34', baselineThreshold: 35, moisture: 24, adcValue: moistureToDemoAdc(24), dryAdcRef: DEFAULT_DRY_ADC, wetAdcRef: DEFAULT_WET_ADC, calibrationStatus: 'CALIBRATED', sensorCalibrated: true, sensorStatus: 'nominal', lastUpdated: ts, history: [{ day: 'Mon', moisture: 38 }, { day: 'Tue', moisture: 35 }, { day: 'Wed', moisture: 33 }, { day: 'Thu', moisture: 31 }, { day: 'Fri', moisture: 28 }, { day: 'Sat', moisture: 26 }, { day: 'Sun', moisture: 24 }], approvalAction: 'Pending' },
+          { id: 'fld-south-seedless', name: 'Block B - South Seedless', areaValue: 1.5, areaUnit: 'Hectares', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Flowering/Fruit Set', irrigationMethod: 'Drip', soilType: 'Loamy', soilPh: 6.8, drainageNotes: 'Well-drained loam.', organicMatterNotes: 'Mulched rows.', dataSource: 'Simulated Probe', esp32Pin: 'GPIO 35', baselineThreshold: 35, moisture: 36, adcValue: moistureToDemoAdc(36), dryAdcRef: DEFAULT_DRY_ADC, wetAdcRef: DEFAULT_WET_ADC, calibrationStatus: 'CALIBRATED', sensorCalibrated: true, sensorStatus: 'nominal', lastUpdated: ts, history: [{ day: 'Mon', moisture: 42 }, { day: 'Tue', moisture: 41 }, { day: 'Wed', moisture: 40 }, { day: 'Thu', moisture: 39 }, { day: 'Fri', moisture: 38 }, { day: 'Sat', moisture: 37 }, { day: 'Sun', moisture: 36 }], approvalAction: 'Pending' },
+          { id: 'fld-east-pomegranate', name: 'Block C - East Orchard', areaValue: 1.2, areaUnit: 'Hectares', cropType: 'Pomegranate', variety: 'Bhagwa', growthStage: 'Ripening', irrigationMethod: 'Drip', soilType: 'Sandy', soilPh: 7.7, drainageNotes: 'Fast draining sandy soil.', organicMatterNotes: 'Cover crop planned.', dataSource: 'Manual Entry', esp32Pin: 'GPIO 32', baselineThreshold: 40, moisture: 25, adcValue: moistureToDemoAdc(25), dryAdcRef: DEFAULT_DRY_ADC, wetAdcRef: DEFAULT_WET_ADC, calibrationStatus: 'CALIBRATED', sensorCalibrated: true, sensorStatus: 'nominal', lastUpdated: ts, history: [{ day: 'Mon', moisture: 31 }, { day: 'Tue', moisture: 30 }, { day: 'Wed', moisture: 29 }, { day: 'Thu', moisture: 28 }, { day: 'Fri', moisture: 27 }, { day: 'Sat', moisture: 26 }, { day: 'Sun', moisture: 25 }], approvalAction: 'Pending' },
+        ];
+      }
+      function createContrastDemoFields() {
+        const ts = formatTime(new Date());
+        return [
+          { id: 'fld-contrast-clay', name: 'Contrast Plot A - Black Clay', areaValue: 1.5, areaUnit: 'Hectares', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Vegetative', irrigationMethod: 'Drip', soilType: 'Clay/Vertisol', soilPh: 7.2, drainageNotes: 'Infiltration 0.65.', organicMatterNotes: 'Same 25% VWC as Plot B.', dataSource: 'Simulated Probe', esp32Pin: 'GPIO 34', baselineThreshold: 35, moisture: 25, adcValue: moistureToDemoAdc(25), dryAdcRef: DEFAULT_DRY_ADC, wetAdcRef: DEFAULT_WET_ADC, calibrationStatus: 'CALIBRATED', sensorCalibrated: true, sensorStatus: 'nominal', lastUpdated: ts, history: [{ day: 'Mon', moisture: 35 }, { day: 'Sun', moisture: 25 }], approvalAction: 'Pending' },
+          { id: 'fld-contrast-sandy', name: 'Contrast Plot B - Sandy Soil', areaValue: 1.5, areaUnit: 'Hectares', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Vegetative', irrigationMethod: 'Drip', soilType: 'Sandy', soilPh: 6.9, drainageNotes: 'Infiltration 0.85.', organicMatterNotes: 'Same 25% VWC as Plot A.', dataSource: 'Simulated Probe', esp32Pin: 'GPIO 35', baselineThreshold: 35, moisture: 25, adcValue: moistureToDemoAdc(25), dryAdcRef: DEFAULT_DRY_ADC, wetAdcRef: DEFAULT_WET_ADC, calibrationStatus: 'CALIBRATED', sensorCalibrated: true, sensorStatus: 'nominal', lastUpdated: ts, history: [{ day: 'Mon', moisture: 29 }, { day: 'Sun', moisture: 25 }], approvalAction: 'Pending' },
+        ];
+      }
+      function normalizeField(raw, idx) {
+        const moisture = typeof raw.moisture === 'number' ? raw.moisture : 30;
+        const cal = CALIBRATION_OPTIONS.includes(raw.calibrationStatus) ? raw.calibrationStatus : (raw.sensorStatus === 'fault' ? 'SENSOR_FAULT' : (raw.sensorCalibrated === false ? 'UNCALIBRATED' : 'CALIBRATED'));
+        return {
+          id: raw.id || `fld-${idx}`, name: raw.name || `Field ${idx + 1}`, areaValue: Number(raw.areaValue) > 0 ? Number(raw.areaValue) : 1.0,
+          areaUnit: raw.areaUnit === 'Acres' ? 'Acres' : 'Hectares', cropType: raw.cropType || 'Grapes', variety: raw.variety || 'Thompson Seedless',
+          growthStage: raw.growthStage || 'Vegetative', irrigationMethod: raw.irrigationMethod || 'Drip', soilType: raw.soilType || 'Loamy',
+          soilPh: typeof raw.soilPh === 'number' ? raw.soilPh : null, drainageNotes: raw.drainageNotes || '', organicMatterNotes: raw.organicMatterNotes || '',
+          dataSource: raw.dataSource || 'Simulated Probe', esp32Pin: raw.esp32Pin || 'GPIO 34', baselineThreshold: Number(raw.baselineThreshold) || 35,
+          moisture, adcValue: raw.adcValue !== undefined ? raw.adcValue : moistureToDemoAdc(moisture),
+          dryAdcRef: raw.dryAdcRef !== undefined ? raw.dryAdcRef : (cal === 'UNCALIBRATED' ? null : DEFAULT_DRY_ADC),
+          wetAdcRef: raw.wetAdcRef !== undefined ? raw.wetAdcRef : (cal === 'CALIBRATED' ? DEFAULT_WET_ADC : null),
+          calibrationStatus: cal, sensorCalibrated: cal === 'CALIBRATED', sensorStatus: cal === 'SENSOR_FAULT' ? 'fault' : 'nominal',
+          lastUpdated: raw.lastUpdated || formatTime(new Date()), history: Array.isArray(raw.history) && raw.history.length ? raw.history : [{ day: 'Mon', moisture: moisture + 5 }, { day: 'Sun', moisture }],
+          approvalAction: raw.approvalAction || 'Pending',
+        };
+      }
+      function loadInitialState() {
+        try {
+          const raw = window.localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.fields)) {
+              return { farm: parsed.farm || null, fields: parsed.fields.map(normalizeField), systemMode: ['manual', 'live'].includes(parsed.systemMode) ? parsed.systemMode : 'simulation', weatherPreset: WEATHER_PRESETS[parsed.weatherPreset] ? parsed.weatherPreset : 'dry', historyLog: Array.isArray(parsed.historyLog) ? parsed.historyLog : [] };
+            }
+          }
+        } catch (e) {}
+        return { farm: null, fields: [], systemMode: 'simulation', weatherPreset: 'dry', historyLog: [] };
+      }
+
+      function DiagnosticTrace({ recommendation, compact = false }) {
+        const { diagnostics, status, ruleLabel, explanation } = recommendation;
+        const { dataIntegrity, soilIntelligence, cropIntelligence, weatherIntelligence, missingVariables, uncertainties } = diagnostics;
+        const st = getStatusStyles(status);
+        return (
+          <div className={`rounded-lg border border-[#e2e8f0] bg-[#f8fafc] ${compact ? 'p-3 space-y-2.5 text-[11px]' : 'p-4 space-y-3 text-xs'}`}>
+            <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-[#e2e8f0]">
+              <div><p className="text-[10px] font-semibold uppercase tracking-wider text-[#64748b]">{ruleLabel}</p><p className="mt-0.5 font-medium text-[#0f172a]">{explanation}</p></div>
+              <span className={`rounded border px-2 py-0.5 font-display text-[10px] font-bold h-fit ${st.badgeBg}`}>{status}</span>
+            </div>
+            <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
+              <div className="rounded border border-[#e2e8f0] bg-white p-2.5 space-y-0.5">
+                <p className="font-semibold text-[#064e3b]">Soil Texture & AWC</p>
+                <p className="font-mono">{soilIntelligence.soilType} · FC {soilIntelligence.fcPct}% / PWP {soilIntelligence.pwpPct}% / AWC {soilIntelligence.awcPct}%</p>
+                <p className="text-[#64748b] font-mono">Depl. {soilIntelligence.depletionPctOfAWC}% ({soilIntelligence.moistureZone}) · Infil. {soilIntelligence.infiltrationFactor}</p>
+                <p className="text-[#64748b]">{soilIntelligence.phDiagnosticNote}</p>
+              </div>
+              <div className="rounded border border-[#e2e8f0] bg-white p-2.5 space-y-0.5">
+                <p className="font-semibold text-[#064e3b]">ETo, Kc & ETc Calculation</p>
+                <p>{cropIntelligence.cropType} ({cropIntelligence.variety}) · {cropIntelligence.stageDisplayLabel}</p>
+                <p className="font-mono text-[#64748b]">Kc {cropIntelligence.kcValue.toFixed(2)} ({cropIntelligence.kcMin.toFixed(2)}–{cropIntelligence.kcMax.toFixed(2)}) · MAD {cropIntelligence.madTargetPct}%</p>
+                {weatherIntelligence.etAvailable ? (
+                  <p className="font-mono font-semibold text-[#064e3b]">ETc = {cropIntelligence.kcValue.toFixed(2)} × {weatherIntelligence.etoMmDay} = {weatherIntelligence.etcMmDay} mm/day</p>
+                ) : (
+                  <p className="text-amber-900 font-medium">{weatherIntelligence.etFallbackNote}</p>
+                )}
+              </div>
+              <div className="rounded border border-[#e2e8f0] bg-white p-2.5 space-y-0.5">
+                <p className="font-semibold text-[#064e3b]">Weather & Effective Rain</p>
+                <p className="text-[#64748b]">{weatherIntelligence.impactSummary}</p>
+              </div>
+              <div className="rounded border border-[#e2e8f0] bg-white p-2.5 space-y-1">
+                <div className="flex justify-between items-center"><p className="font-semibold text-[#064e3b]">Calibration & Confidence</p><span className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold ${dataIntegrity.calibrationStatus === 'CALIBRATED' ? 'bg-emerald-50 text-[#064e3b] border-emerald-200' : 'bg-amber-100 text-amber-900 border-amber-300'}`}>{dataIntegrity.calibrationStatus}</span></div>
+                <p className="font-mono font-semibold">{dataIntegrity.dataConfidenceLabel}</p>
+                <p className="font-mono text-[#64748b]">ADC: {dataIntegrity.adcValue ?? 'Null'} · Dry: {dataIntegrity.dryAdcRef ?? '—'} · Wet: {dataIntegrity.wetAdcRef ?? '—'}</p>
+              </div>
+            </div>
+            <div className="rounded border border-amber-200 bg-amber-50/70 p-2.5 text-amber-950 space-y-1">
+              {missingVariables.length > 0 && <p><strong>Missing:</strong> {missingVariables.join(' · ')}</p>}
+              <ul className="list-disc list-inside space-y-0.5">{uncertainties.map((u, i) => <li key={i}>{u}</li>)}</ul>
+            </div>
+          </div>
+        );
+      }
+
+      function App() {
+        const [store, setStore] = useState(loadInitialState);
+        const [activeTab, setActiveTab] = useState('overview');
+        const [drawerOpen, setDrawerOpen] = useState(false);
+        const [activePreset, setActivePreset] = useState(null);
+        const [expandedIds, setExpandedIds] = useState({});
+        const [approvalId, setApprovalId] = useState(null);
+        const [valResults, setValResults] = useState(() => runValidationTestSuite());
+        const [formOpen, setFormOpen] = useState(false);
+        const [form, setForm] = useState({ id: null, name: '', areaValue: '1.0', areaUnit: 'Hectares', cropType: 'Grapes', variety: 'Thompson Seedless', growthStage: 'Vegetative', soilType: 'Loamy', soilPh: '', baselineThreshold: '35', moisture: '34', dataSource: 'Simulated Probe', calibrationStatus: 'CALIBRATED', dryAdcRef: String(DEFAULT_DRY_ADC), wetAdcRef: String(DEFAULT_WET_ADC), adcValue: '' });
+
+        useEffect(() => { try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store)); } catch (e) {} }, [store]);
+        const weather = WEATHER_PRESETS[store.weatherPreset];
+        const evaluations = useMemo(() => {
+          const m = {};
+          store.fields.forEach((f) => { m[f.id] = evaluateFieldRecord(f, weather, store.systemMode); });
+          return m;
+        }, [store.fields, store.systemMode, weather]);
+        const summary = useMemo(() => {
+          let irr = 0, wait = 0, rev = 0;
+          store.fields.forEach((f) => { const s = evaluations[f.id].status; if (s === 'IRRIGATE') irr++; else if (s === 'WAIT') wait++; else rev++; });
+          return { area: Math.round(store.fields.reduce((s, f) => s + convertAreaToHectares(f.areaValue, f.areaUnit), 0) * 100) / 100, count: store.fields.length, irr, wait, rev };
+        }, [store.fields, evaluations]);
+
+        const applyPreset = (id) => {
+          setActivePreset(id);
+          const base = createInitialDemoFields();
+          if (id === 'sensor_uncalibrated') { base[0] = { ...base[0], calibrationStatus: 'UNCALIBRATED', sensorCalibrated: false, dryAdcRef: null, wetAdcRef: null }; setStore((p) => ({ ...p, weatherPreset: 'dry', systemMode: 'simulation', fields: base })); }
+          else if (id === 'sensor_fault_adc') { base[0] = { ...base[0], adcValue: 18, calibrationStatus: 'SENSOR_FAULT', sensorStatus: 'fault' }; setStore((p) => ({ ...p, weatherPreset: 'dry', systemMode: 'simulation', fields: base })); }
+          else if (id === 'high_etc_pre_stress') { base[1] = { ...base[1], moisture: 26, adcValue: moistureToDemoAdc(26), baselineThreshold: 35, growthStage: 'Flowering/Fruit Set', soilType: 'Loamy' }; setStore((p) => ({ ...p, weatherPreset: 'heatwave', systemMode: 'simulation', fields: base })); }
+          else if (id === 'low_moisture_heavy_rain') { setStore((p) => ({ ...p, weatherPreset: 'heavy_rain', systemMode: 'simulation', fields: base })); }
+          else if (id === 'sandy_vs_clay_contrast') { setStore((p) => ({ ...p, weatherPreset: 'dry', systemMode: 'simulation', fields: createContrastDemoFields() })); }
+          else if (id === 'incomplete_weather') { setStore((p) => ({ ...p, weatherPreset: 'incomplete', systemMode: 'simulation', fields: base })); }
+          setActiveTab('overview');
+        };
+
+        if (!store.farm) {
+          return (
+            <div className="min-h-screen bg-[#f8fafc] flex items-center justify-center p-4">
+              <div className="w-full max-w-xl rounded-2xl border border-[#e2e8f0] bg-white p-8 space-y-5 shadow-sm">
+                <div className="flex items-center justify-between gap-4 border-b border-[#e2e8f0] pb-4">
+                  <div>
+                    <h1 className="font-display text-2xl font-bold flex items-baseline gap-1.5"><span>ARVUM</span><span className="text-lg font-semibold text-[#064e3b]">2.2</span></h1>
+                    <p className="text-xs text-[#64748b]">Agricultural Logic Audit & Correction · Standalone HTML</p>
+                  </div>
+                  <button type="button" onClick={() => setStore({ farm: createSampleFarm(), fields: createInitialDemoFields(), systemMode: 'simulation', weatherPreset: 'dry', historyLog: [] })} className="rounded-lg bg-[#064e3b] px-4 py-2 text-xs font-semibold text-white">Load Nashik Demo Farm</button>
+                </div>
+                <p className="text-xs text-[#64748b] leading-relaxed">Includes variety-aware Thompson Seedless Table Grape profiles, real FAO-56 ETo/ETc calculations, 4-state sensor calibration matrix, infiltration-adjusted rainfall, Diagnostic Calculation Trace, and live System Validation & Test Suite.</p>
+              </div>
+            </div>
+          );
+        }
+
+        const approveField = approvalId ? store.fields.find((f) => f.id === approvalId) : null;
+        return (
+          <div className="min-h-screen bg-[#f8fafc] flex flex-col">
+            <header className="border-b border-[#e2e8f0] bg-white">
+              <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8">
+                <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                  <div>
+                    <h1 className="font-display text-xl font-bold flex items-baseline gap-1.5"><span>ARVUM</span><span className="text-sm font-semibold text-[#064e3b]">2.2</span><span className="text-xs font-normal text-[#64748b] ml-1">Smarter irrigation. Stronger harvests.</span></h1>
+                    <p className="text-xs"><strong>{store.farm.name}</strong> · <span className="text-[#64748b]">{store.farm.village}, {store.farm.district}</span> · <span className="font-mono text-[#064e3b]">{store.fields.length} Fields</span></p>
+                  </div>
+                  <button type="button" onClick={() => setDrawerOpen((v) => !v)} className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${drawerOpen ? 'border-[#064e3b] bg-[#064e3b] text-white' : 'border-[#e2e8f0] bg-[#f8fafc]'}`}>{drawerOpen ? 'Hide Simulator' : 'Simulation Drawer'}</button>
+                </div>
+                <nav className="flex items-center gap-1 overflow-x-auto border-t border-[#e2e8f0]">
+                  {[['overview', 'Farm Overview'], ['fields', 'Field Manager'], ['hardware', 'Hardware & Simulation'], ['validation', 'Validation & Tests'], ['history', 'Advisory History'], ['settings', 'Farm Settings']].map(([id, lbl]) => (
+                    <button key={id} type="button" onClick={() => setActiveTab(id)} className={`px-3.5 py-2.5 text-xs sm:text-sm whitespace-nowrap shrink-0 border-b-2 ${activeTab === id ? 'border-[#064e3b] text-[#064e3b] font-semibold' : 'border-transparent text-[#64748b]'}`}>{lbl}</button>
+                  ))}
+                </nav>
+              </div>
+            </header>
+
+            <main className="mx-auto w-full max-w-[1320px] flex-1 px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+              {(drawerOpen || activeTab === 'hardware') && (
+                <section className="rounded-xl border border-[#e2e8f0] bg-white p-5 space-y-4">
+                  <div className="flex flex-wrap justify-between items-center gap-2 border-b border-[#e2e8f0] pb-3">
+                    <h2 className="font-display text-base font-bold">Audit Scenarios & Calibration Controls</h2>
+                    <div className="flex flex-wrap gap-1.5">
+                      {Object.keys(WEATHER_PRESETS).map((wp) => (
+                        <button key={wp} type="button" onClick={() => setStore((p) => ({ ...p, weatherPreset: wp }))} className={`rounded border px-2.5 py-1 text-xs font-semibold ${store.weatherPreset === wp ? 'bg-[#064e3b] text-white border-[#064e3b]' : 'bg-white border-[#e2e8f0]'}`}>{wp}</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
+                    {ENGINE_TEST_PRESETS.map((p) => (
+                      <button key={p.id} type="button" onClick={() => applyPreset(p.id)} className={`rounded-lg border p-2.5 text-left ${activePreset === p.id ? 'border-[#064e3b] bg-emerald-50/70' : 'border-[#e2e8f0] bg-[#f8fafc]'}`}>
+                        <span className="font-mono text-[9px] font-bold text-[#064e3b]">{p.expectedOutcome}</span>
+                        <p className="text-[11px] font-semibold leading-snug mt-0.5">{p.title}</p>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    {store.fields.map((f) => (
+                      <div key={f.id} className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-3 space-y-2">
+                        <div className="flex justify-between text-xs font-semibold"><span>{f.name}</span><span className="font-mono text-[#064e3b]">{f.moisture}%</span></div>
+                        <input type="range" min="0" max="100" value={f.moisture} onChange={(e) => setStore((p) => ({ ...p, fields: p.fields.map((x) => (x.id === f.id ? { ...x, moisture: Number(e.target.value), adcValue: moistureToDemoAdc(e.target.value) } : x)) }))} className="arvum-slider" />
+                        <select value={f.calibrationStatus} onChange={(e) => setStore((p) => ({ ...p, fields: p.fields.map((x) => (x.id === f.id ? { ...x, calibrationStatus: e.target.value, sensorStatus: e.target.value === 'SENSOR_FAULT' ? 'fault' : 'nominal' } : x)) }))} className="w-full rounded border border-[#e2e8f0] bg-white px-2 py-1 font-mono text-[10px]">
+                          {CALIBRATION_OPTIONS.map((o) => <option key={o}>{o}</option>)}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {activeTab === 'overview' && (
+                <div className="space-y-5">
+                  <section className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+                    <div className="rounded-xl border border-[#e2e8f0] bg-white p-4"><p className="text-xs text-[#64748b]">Total Area</p><p className="font-display text-2xl font-bold tabular-nums mt-1">{summary.area.toFixed(1)} ha</p></div>
+                    <div className="rounded-xl border border-[#e2e8f0] bg-white p-4"><p className="text-xs text-[#64748b]">Fields</p><p className="font-display text-2xl font-bold tabular-nums mt-1">{summary.count}</p></div>
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4"><p className="text-xs text-[#064e3b]">IRRIGATE</p><p className="font-display text-2xl font-bold text-[#064e3b] tabular-nums mt-1">{summary.irr}</p></div>
+                    <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4"><p className="text-xs text-blue-900">WAIT</p><p className="font-display text-2xl font-bold text-blue-900 tabular-nums mt-1">{summary.wait}</p></div>
+                    <div className="col-span-2 lg:col-span-1 rounded-xl border border-amber-200 bg-amber-50/50 p-4"><p className="text-xs text-amber-900">REVIEW</p><p className="font-display text-2xl font-bold text-amber-900 tabular-nums mt-1">{summary.rev}</p></div>
+                  </section>
+
+                  <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-start">
+                    {store.fields.map((field) => {
+                      const ev = evaluations[field.id];
+                      const st = getStatusStyles(ev.status);
+                      const isExp = Boolean(expandedIds[field.id]);
+                      return (
+                        <article key={field.id} className="rounded-xl border border-[#e2e8f0] bg-white p-5 space-y-3">
+                          <div className="flex justify-between items-start gap-2">
+                            <div><h2 className="font-display text-base font-bold">{field.name}</h2><p className="text-xs text-[#64748b]">{field.cropType} · {field.variety} · {field.soilType}</p></div>
+                            <span className={`rounded border px-2 py-0.5 font-display text-[11px] font-bold ${st.badgeBg}`}>{st.label}</span>
+                          </div>
+                          <div className="pt-2 border-t border-[#e2e8f0]">
+                            <div className="flex justify-between items-baseline mb-1">
+                              <span className="text-xs">Moisture VWC <span className="font-mono text-[10px] text-[#64748b]">{ev.diagnostics.dataIntegrity.dataConfidenceLabel}</span></span>
+                              <span className="font-display text-xl font-bold tabular-nums">{field.moisture}%</span>
+                            </div>
+                            <div className="relative h-2.5 w-full rounded-full bg-[#e2e8f0]"><div className="h-full rounded-full" style={{ width: `${Math.max(0, Math.min(100, field.moisture))}%`, backgroundColor: st.accentHex }} /></div>
+                            <div className="mt-1 flex justify-between font-mono text-[10px] text-[#64748b]">
+                              <span>Depl. {ev.diagnostics.soilIntelligence.depletionPctOfAWC}% · {ev.diagnostics.weatherIntelligence.etAvailable ? `ETc ${ev.diagnostics.weatherIntelligence.etcMmDay} mm/d` : 'ETc N/A'}</span>
+                              <span>{ev.diagnostics.dataIntegrity.calibrationStatus}</span>
+                            </div>
+                          </div>
+                          <div className={`rounded-lg border p-2.5 text-xs ${st.bg} ${st.border}`}>{ev.explanation}</div>
+                          <button type="button" onClick={() => setExpandedIds((p) => ({ ...p, [field.id]: !p[field.id] }))} className="w-full flex justify-between rounded border border-[#e2e8f0] bg-[#f8fafc] px-2.5 py-1.5 text-[11px] font-semibold text-[#064e3b]"><span>Diagnostic Calculation Trace</span><span className="font-mono">{isExp ? '−' : '+'}</span></button>
+                          {isExp && <DiagnosticTrace recommendation={ev} compact />}
+                          {ev.status === 'IRRIGATE' && <button type="button" onClick={() => setApprovalId(field.id)} className="w-full rounded-lg bg-[#064e3b] py-2 text-xs font-semibold text-white">Review & Authorise</button>}
+                        </article>
+                      );
+                    })}
+                  </section>
+                </div>
+              )}
+
+              {activeTab === 'validation' && (
+                <section className="rounded-xl border border-[#e2e8f0] bg-white overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-4 border-b border-[#e2e8f0] bg-[#f8fafc]">
+                    <div><h2 className="font-display text-lg font-bold">System Validation & Test Suite</h2><p className="text-xs text-[#64748b]">Live automated assertions against the ARVUM 2.2 engine.</p></div>
+                    <button type="button" onClick={() => setValResults(runValidationTestSuite())} className="rounded-lg bg-[#064e3b] px-3.5 py-1.5 text-xs font-semibold text-white">Re-run All Tests ({valResults.filter((r) => r.passed).length}/{valResults.length} PASS)</button>
+                  </div>
+                  <div className="divide-y divide-[#e2e8f0]">
+                    {valResults.map((r) => (
+                      <div key={r.id} className="p-4 space-y-1">
+                        <div className="flex items-center gap-2"><span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${r.passed ? 'bg-emerald-100 text-[#064e3b] border-emerald-200' : 'bg-amber-100 text-amber-900 border-amber-300'}`}>[{r.passed ? 'PASS' : 'FAIL'}]</span><span className="text-sm font-semibold">{r.title}</span></div>
+                        <p className="text-xs font-mono text-[#064e3b]">{r.actual}</p>
+                        <p className="text-[11px] text-[#64748b]">{r.detail}</p>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {activeTab === 'fields' && (
+                <section className="space-y-4">
+                  <div className="flex justify-between items-center"><h2 className="font-display text-xl font-bold">Field Manager</h2><button type="button" onClick={() => setFormOpen((v) => !v)} className="rounded-lg bg-[#064e3b] px-4 py-2 text-xs font-semibold text-white">{formOpen ? 'Close Form' : '+ Add Field'}</button></div>
+                  {formOpen && (
+                    <form onSubmit={(e) => { e.preventDefault(); if (!form.name.trim()) return; const rec = normalizeField({ ...form, id: form.id || `fld-${Date.now()}`, areaValue: Number(form.areaValue), moisture: Number(form.moisture), baselineThreshold: Number(form.baselineThreshold), soilPh: form.soilPh ? Number(form.soilPh) : null, dryAdcRef: form.dryAdcRef ? Number(form.dryAdcRef) : null, wetAdcRef: form.wetAdcRef ? Number(form.wetAdcRef) : null }, store.fields.length); setStore((p) => ({ ...p, fields: [...p.fields, rec] })); setFormOpen(false); }} className="rounded-xl border border-[#e2e8f0] bg-white p-5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                      <input required placeholder="Field Name *" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="rounded border border-[#e2e8f0] px-3 py-2" />
+                      <select value={form.soilType} onChange={(e) => setForm({ ...form, soilType: e.target.value })} className="rounded border border-[#e2e8f0] bg-white px-3 py-2">{SOIL_TYPES.map((s) => <option key={s}>{s}</option>)}</select>
+                      <input placeholder="Variety (e.g., Thompson Seedless)" value={form.variety} onChange={(e) => setForm({ ...form, variety: e.target.value })} className="rounded border border-[#e2e8f0] px-3 py-2" />
+                      <input type="number" placeholder="Moisture %" value={form.moisture} onChange={(e) => setForm({ ...form, moisture: e.target.value })} className="rounded border border-[#e2e8f0] px-3 py-2 font-mono" />
+                      <select value={form.calibrationStatus} onChange={(e) => setForm({ ...form, calibrationStatus: e.target.value })} className="rounded border border-[#e2e8f0] bg-white px-3 py-2 font-mono">{CALIBRATION_OPTIONS.map((o) => <option key={o}>{o}</option>)}</select>
+                      <button type="submit" className="rounded-lg bg-[#064e3b] px-4 py-2 font-semibold text-white">Save Field</button>
+                    </form>
+                  )}
+                  <div className="rounded-xl border border-[#e2e8f0] bg-white overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse"><thead><tr className="border-b border-[#e2e8f0] bg-[#f8fafc] text-[#64748b]"><th className="p-3">Field</th><th className="p-3">Variety</th><th className="p-3">Soil</th><th className="p-3">Calibration</th><th className="p-3 text-right">Remove</th></tr></thead><tbody className="divide-y divide-[#e2e8f0]">{store.fields.map((f) => <tr key={f.id}><td className="p-3 font-semibold">{f.name}</td><td className="p-3">{f.variety}</td><td className="p-3">{f.soilType}</td><td className="p-3 font-mono">{f.calibrationStatus}</td><td className="p-3 text-right"><button type="button" onClick={() => setStore((p) => ({ ...p, fields: p.fields.filter((x) => x.id !== f.id) }))} className="text-amber-800 font-semibold">Delete</button></td></tr>)}</tbody></table>
+                  </div>
+                </section>
+              )}
+
+              {activeTab === 'history' && (
+                <section className="rounded-xl border border-[#e2e8f0] bg-white overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse"><thead><tr className="border-b border-[#e2e8f0] bg-[#f8fafc] text-[#64748b]"><th className="p-3">Timestamp</th><th className="p-3">Field</th><th className="p-3">Status</th><th className="p-3">Farmer Action</th></tr></thead><tbody className="divide-y divide-[#e2e8f0]">{store.historyLog.map((l) => <tr key={l.id}><td className="p-3 font-mono">{l.timestamp}</td><td className="p-3 font-semibold">{l.fieldName}</td><td className="p-3">{l.recommendation}</td><td className="p-3">{l.farmerAction}</td></tr>)}</tbody></table>
+                </section>
+              )}
+
+              {activeTab === 'settings' && (
+                <section className="rounded-xl border border-[#e2e8f0] bg-white p-6 max-w-xl space-y-4">
+                  <h2 className="font-display text-lg font-bold">Farm Settings</h2>
+                  <p className="text-xs text-[#64748b]">Farm: <strong>{store.farm.name}</strong> ({store.farm.village}, {store.farm.district}).</p>
+                  <button type="button" onClick={() => { try { window.localStorage.removeItem(STORAGE_KEY); } catch (e) {} setStore({ farm: null, fields: [], systemMode: 'simulation', weatherPreset: 'dry', historyLog: [] }); }} className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900">Reset Workspace & localStorage</button>
+                </section>
+              )}
+            </main>
+
+            <footer className="border-t border-[#e2e8f0] bg-white px-6 py-4 text-xs text-[#64748b]">
+              ARVUM 2.2 · Agricultural Logic Audit & Correction · Standalone HTML requires internet access for CDN scripts.
+            </footer>
+
+            {approveField && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0f172a]/50 p-4" onClick={(e) => { if (e.target === e.currentTarget) setApprovalId(null); }}>
+                <div className="w-full max-w-md rounded-xl border border-[#e2e8f0] bg-white p-6 space-y-4 shadow-xl">
+                  <h2 className="font-display text-lg font-bold">Approve Irrigation: {approveField.name}</h2>
+                  <p className="text-xs text-[#64748b]">{evaluations[approveField.id].explanation}</p>
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => { setStore((p) => ({ ...p, historyLog: [{ id: `log-${Date.now()}`, timestamp: new Date().toLocaleString('en-IN'), fieldName: approveField.name, recommendation: evaluations[approveField.id].status, farmerAction: 'Dismissed' }, ...p.historyLog] })); setApprovalId(null); }} className="rounded-lg border px-4 py-2 text-xs font-semibold">Dismiss</button>
+                    <button type="button" onClick={() => { setStore((p) => ({ ...p, historyLog: [{ id: `log-${Date.now()}`, timestamp: new Date().toLocaleString('en-IN'), fieldName: approveField.name, recommendation: evaluations[approveField.id].status, farmerAction: 'Approved' }, ...p.historyLog] })); setApprovalId(null); }} className="rounded-lg bg-[#064e3b] px-4 py-2 text-xs font-semibold text-white">Approve Irrigation</button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+  </body>
+</html>

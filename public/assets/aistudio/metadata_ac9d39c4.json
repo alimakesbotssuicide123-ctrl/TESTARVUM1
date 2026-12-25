@@ -1,0 +1,6 @@
+{
+  "name": "ARVUM — Precision Irrigation Advisory Prototype",
+  "description": "Farmer-controlled precision irrigation advisory prototype for smallholder table grape farmers in Nashik, Maharashtra, India. Smarter irrigation. Stronger harvests.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

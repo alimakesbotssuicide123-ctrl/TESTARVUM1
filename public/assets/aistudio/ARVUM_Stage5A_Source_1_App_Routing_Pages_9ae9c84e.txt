@@ -1,0 +1,1115 @@
+ARVUM STAGE 5A WORKING COPY — SOURCE BUNDLE
+This is a text transcription of files from the uploaded ZIP.
+Treat each path and its contents as source evidence. Do not assume omitted files exist.
+The original ZIP did not contain a .git directory; Git history/baseline cannot be established from this archive.
+
+
+==========================================================================================
+FILE: src/App.tsx
+==========================================================================================
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { readRoute, type AppRoute } from './routing/route';
+import { LandingPage } from './pages/LandingPage';
+import { SimulatedDemoPage } from './pages/SimulatedDemoPage';
+import { AdvisoryHistoryTab } from './components/AdvisoryHistoryTab';
+import { FarmerApprovalModal } from './components/FarmerApprovalModal';
+import { FarmOnboarding } from './components/FarmOnboarding';
+import { FarmSettings } from './components/FarmSettings';
+import { FieldDetailModal } from './components/FieldDetailModal';
+import { FieldManager } from './components/FieldManager';
+import { OverviewTab } from './components/OverviewTab';
+import { SimulationPanel } from './components/SimulationPanel';
+import { TopNav } from './components/TopNav';
+import { ValidationTestSuiteTab } from './components/ValidationTestSuiteTab';
+import {
+  createContrastDemoFields,
+  createInitialDemoFields,
+  createInitialSeedLog,
+  DEFAULT_DRY_ADC,
+  DEFAULT_WET_ADC,
+  moistureToDemoAdc,
+  STORAGE_KEY,
+  WEATHER_PRESETS,
+} from './data/simulationData';
+import {
+  ArvumStoreState,
+  CalibrationStatus,
+  EngineTestPresetId,
+  FarmProfile,
+  FieldRecord,
+  NavTab,
+  RecommendationResult,
+  SystemMode,
+  WeatherPreset,
+} from './types/arvum';
+import {
+  buildSnapshotKey,
+  calculateFarmSummary,
+  createAuditEntry,
+  evaluateFieldRecord,
+  formatReadingTime,
+  getDataSourceTag,
+  getEffectiveSensorStatus,
+} from './utils/recommendation';
+
+function normalizeField(raw: Partial<FieldRecord>, idx: number): FieldRecord {
+  const moisture = typeof raw.moisture === 'number' && Number.isFinite(raw.moisture) ? raw.moisture : 30;
+  const derivedStatus: CalibrationStatus =
+    raw.calibrationStatus === 'UNCALIBRATED' ||
+    raw.calibrationStatus === 'CALIBRATION_IN_PROGRESS' ||
+    raw.calibrationStatus === 'CALIBRATED' ||
+    raw.calibrationStatus === 'SENSOR_FAULT'
+      ? raw.calibrationStatus
+      : raw.sensorStatus === 'fault'
+      ? 'SENSOR_FAULT'
+      : raw.sensorCalibrated === false
+      ? 'UNCALIBRATED'
+      : 'CALIBRATED';
+
+  return {
+    id: raw.id || `fld-migrated-${idx}`,
+    name: raw.name || `Field ${idx + 1}`,
+    areaValue: typeof raw.areaValue === 'number' && raw.areaValue > 0 ? raw.areaValue : 1.0,
+    areaUnit: raw.areaUnit === 'Acres' ? 'Acres' : 'Hectares',
+    cropType: raw.cropType || 'Grapes',
+    variety: raw.variety || 'Thompson Seedless',
+    growthStage: raw.growthStage || 'Vegetative',
+    irrigationMethod: raw.irrigationMethod || 'Drip',
+    soilType: raw.soilType || 'Loamy',
+    soilPh: typeof raw.soilPh === 'number' ? raw.soilPh : null,
+    drainageNotes: raw.drainageNotes || '',
+    organicMatterNotes: raw.organicMatterNotes || '',
+    dataSource: raw.dataSource || 'Simulated Probe',
+    esp32Pin: raw.esp32Pin || 'GPIO 34',
+    baselineThreshold:
+      typeof raw.baselineThreshold === 'number' && Number.isFinite(raw.baselineThreshold)
+        ? raw.baselineThreshold
+        : 35,
+    moisture,
+    adcValue:
+      raw.adcValue !== undefined ? raw.adcValue : moistureToDemoAdc(moisture),
+    dryAdcRef:
+      raw.dryAdcRef !== undefined
+        ? raw.dryAdcRef
+        : derivedStatus === 'UNCALIBRATED'
+        ? null
+        : DEFAULT_DRY_ADC,
+    wetAdcRef:
+      raw.wetAdcRef !== undefined
+        ? raw.wetAdcRef
+        : derivedStatus === 'CALIBRATED'
+        ? DEFAULT_WET_ADC
+        : null,
+    calibrationStatus: derivedStatus,
+    sensorCalibrated: derivedStatus === 'CALIBRATED',
+    sensorStatus:
+      derivedStatus === 'SENSOR_FAULT'
+        ? 'fault'
+        : raw.sensorStatus === 'offline'
+        ? 'offline'
+        : 'nominal',
+    lastUpdated: raw.lastUpdated || formatReadingTime(new Date()),
+    history: Array.isArray(raw.history) && raw.history.length > 0
+      ? raw.history
+      : [
+          { day: 'Mon', moisture: Math.min(90, moisture + 6) },
+          { day: 'Tue', moisture: Math.min(90, moisture + 5) },
+          { day: 'Wed', moisture: Math.min(90, moisture + 4) },
+          { day: 'Thu', moisture: Math.min(90, moisture + 3) },
+          { day: 'Fri', moisture: Math.min(90, moisture + 2) },
+          { day: 'Sat', moisture: Math.min(90, moisture + 1) },
+          { day: 'Sun', moisture },
+        ],
+    approvalAction: raw.approvalAction || 'Pending',
+    approvalTimestamp: raw.approvalTimestamp ?? null,
+    approvalSnapshotKey: raw.approvalSnapshotKey ?? null,
+  };
+}
+
+function loadInitialState(): ArvumStoreState {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ArvumStoreState>;
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.fields)) {
+        const validPreset: WeatherPreset =
+          parsed.weatherPreset === 'heatwave' ||
+          parsed.weatherPreset === 'drizzle' ||
+          parsed.weatherPreset === 'heavy_rain' ||
+          parsed.weatherPreset === 'incomplete'
+            ? parsed.weatherPreset
+            : 'dry';
+        return {
+          farm: parsed.farm ?? null,
+          fields: parsed.fields.map((f, i) => normalizeField(f, i)),
+          systemMode:
+            parsed.systemMode === 'manual' || parsed.systemMode === 'live'
+              ? parsed.systemMode
+              : 'simulation',
+          weatherPreset: validPreset,
+          historyLog: Array.isArray(parsed.historyLog) ? parsed.historyLog : [],
+        };
+      }
+    }
+  } catch {
+    // Fallback cleanly if localStorage is corrupted or unavailable
+  }
+
+  return {
+    farm: null,
+    fields: [],
+    systemMode: 'simulation',
+    weatherPreset: 'dry',
+    historyLog: [],
+  };
+}
+
+function DashboardApp({ forceOnboarding = false }: { forceOnboarding?: boolean }) {
+  const [store, setStore] = useState<ArvumStoreState>(loadInitialState);
+  const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [activeTestPreset, setActiveTestPreset] = useState<EngineTestPresetId | null>(null);
+  const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
+  const [detailFieldId, setDetailFieldId] = useState<string | null>(null);
+  const [approvalFieldId, setApprovalFieldId] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    } catch {
+      // Ignore storage quota errors gracefully
+    }
+  }, [store]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setCurrentTime(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const weather = WEATHER_PRESETS[store.weatherPreset];
+
+  const evaluations = useMemo<Record<string, RecommendationResult>>(() => {
+    const map: Record<string, RecommendationResult> = {};
+    for (const field of store.fields) {
+      map[field.id] = evaluateFieldRecord(field, weather, store.systemMode);
+    }
+    return map;
+  }, [store.fields, store.systemMode, weather]);
+
+  const summary = useMemo(
+    () =>
+      calculateFarmSummary(
+        store.fields,
+        store.fields.map((f) => evaluations[f.id])
+      ),
+    [store.fields, evaluations]
+  );
+
+  const handleCompleteOnboarding = (farm: FarmProfile, loadSampleFields: boolean) => {
+    setStore({
+      farm,
+      fields: loadSampleFields ? createInitialDemoFields() : [],
+      systemMode: 'simulation',
+      weatherPreset: 'dry',
+      historyLog: loadSampleFields ? createInitialSeedLog() : [],
+    });
+    setActiveTestPreset(null);
+    setActiveTab('overview');
+  };
+
+  const handleSaveFarm = (updatedFarm: FarmProfile) => {
+    setStore((prev) => ({ ...prev, farm: updatedFarm }));
+  };
+
+  const handleResetWorkspace = () => {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+    setStore({
+      farm: null,
+      fields: [],
+      systemMode: 'simulation',
+      weatherPreset: 'dry',
+      historyLog: [],
+    });
+    setActiveTestPreset(null);
+    setDetailFieldId(null);
+    setApprovalFieldId(null);
+    setDrawerOpen(false);
+    setActiveTab('overview');
+  };
+
+  const handleSaveField = (field: FieldRecord, isNew: boolean) => {
+    setStore((prev) => {
+      const nextFields = isNew
+        ? [...prev.fields, field]
+        : prev.fields.map((f) => (f.id === field.id ? field : f));
+      const nextWeather = WEATHER_PRESETS[prev.weatherPreset];
+      const nextLog = isNew
+        ? [
+            createAuditEntry({
+              field,
+              rainfallMm: nextWeather.rainfallMm,
+              recommendation: evaluateFieldRecord(field, nextWeather, prev.systemMode).status,
+              farmerAction: 'Pending',
+              dataSourceTag: getDataSourceTag(field.dataSource, prev.systemMode),
+              effectiveMoisture: field.moisture,
+              note: 'New field registered in Field Manager.',
+            }),
+            ...prev.historyLog,
+          ]
+        : prev.historyLog;
+      return { ...prev, fields: nextFields, historyLog: nextLog };
+    });
+    setActiveTestPreset(null);
+  };
+
+  const handleDeleteField = (fieldId: string) => {
+    setStore((prev) => ({
+      ...prev,
+      fields: prev.fields.filter((f) => f.id !== fieldId),
+    }));
+    if (detailFieldId === fieldId) setDetailFieldId(null);
+    if (approvalFieldId === fieldId) setApprovalFieldId(null);
+  };
+
+  const handleModeChange = (mode: SystemMode) => {
+    setStore((prev) => ({
+      ...prev,
+      systemMode: mode,
+      fields: prev.fields.map((f) => ({
+        ...f,
+        approvalAction: 'Pending',
+        approvalTimestamp: null,
+        approvalSnapshotKey: null,
+      })),
+    }));
+    setActiveTestPreset(null);
+    setApprovalFieldId(null);
+  };
+
+  const handleWeatherChange = (preset: WeatherPreset) => {
+    setStore((prev) => ({
+      ...prev,
+      weatherPreset: preset,
+      fields: prev.fields.map((f) => ({
+        ...f,
+        approvalAction: 'Pending',
+        approvalTimestamp: null,
+        approvalSnapshotKey: null,
+      })),
+    }));
+    setActiveTestPreset(null);
+    setApprovalFieldId(null);
+  };
+
+  const handleMoistureChange = (fieldId: string, moisture: number) => {
+    const ts = formatReadingTime(new Date());
+    setStore((prev) => ({
+      ...prev,
+      fields: prev.fields.map((f) =>
+        f.id === fieldId
+          ? {
+              ...f,
+              moisture,
+              adcValue: moistureToDemoAdc(
+                moisture,
+                f.dryAdcRef ?? DEFAULT_DRY_ADC,
+                f.wetAdcRef ?? DEFAULT_WET_ADC
+              ),
+              lastUpdated: ts,
+              approvalAction: 'Pending',
+              approvalTimestamp: null,
+              approvalSnapshotKey: null,
+            }
+          : f
+      ),
+    }));
+    setActiveTestPreset(null);
+    if (approvalFieldId === fieldId) setApprovalFieldId(null);
+  };
+
+  const handleCalibrationChange = (fieldId: string, status: CalibrationStatus) => {
+    const ts = formatReadingTime(new Date());
+    setStore((prev) => ({
+      ...prev,
+      fields: prev.fields.map((f) =>
+        f.id === fieldId
+          ? {
+              ...f,
+              calibrationStatus: status,
+              sensorCalibrated: status === 'CALIBRATED',
+              sensorStatus: status === 'SENSOR_FAULT' ? 'fault' : 'nominal',
+              dryAdcRef:
+                status === 'UNCALIBRATED' ? null : f.dryAdcRef ?? DEFAULT_DRY_ADC,
+              wetAdcRef:
+                status === 'CALIBRATED' ? f.wetAdcRef ?? DEFAULT_WET_ADC : null,
+              adcValue:
+                status === 'SENSOR_FAULT'
+                  ? 18
+                  : moistureToDemoAdc(
+                      f.moisture,
+                      f.dryAdcRef ?? DEFAULT_DRY_ADC,
+                      f.wetAdcRef ?? DEFAULT_WET_ADC
+                    ),
+              lastUpdated: ts,
+              approvalAction: 'Pending',
+              approvalTimestamp: null,
+              approvalSnapshotKey: null,
+            }
+          : f
+      ),
+    }));
+    setActiveTestPreset(null);
+    if (approvalFieldId === fieldId) setApprovalFieldId(null);
+  };
+
+  const handleResetReadings = () => {
+    setStore((prev) => ({
+      ...prev,
+      systemMode: 'simulation',
+      weatherPreset: 'dry',
+      fields: createInitialDemoFields(),
+    }));
+    setActiveTestPreset(null);
+    setApprovalFieldId(null);
+  };
+
+  const handleRunTestPreset = (presetId: EngineTestPresetId) => {
+    const ts = formatReadingTime(new Date());
+    setActiveTestPreset(presetId);
+    setApprovalFieldId(null);
+
+    if (presetId === 'sensor_uncalibrated') {
+      const base = createInitialDemoFields();
+      base[0] = {
+        ...base[0],
+        calibrationStatus: 'UNCALIBRATED',
+        sensorCalibrated: false,
+        dryAdcRef: null,
+        wetAdcRef: null,
+        sensorStatus: 'nominal',
+        lastUpdated: ts,
+      };
+      setStore((prev) => ({ ...prev, systemMode: 'simulation', weatherPreset: 'dry', fields: base }));
+      setActiveTab('overview');
+      return;
+    }
+
+    if (presetId === 'sensor_fault_adc') {
+      const base = createInitialDemoFields();
+      base[0] = {
+        ...base[0],
+        adcValue: 18,
+        calibrationStatus: 'SENSOR_FAULT',
+        sensorCalibrated: false,
+        sensorStatus: 'fault',
+        lastUpdated: ts,
+      };
+      setStore((prev) => ({ ...prev, systemMode: 'simulation', weatherPreset: 'dry', fields: base }));
+      setActiveTab('overview');
+      return;
+    }
+
+    if (presetId === 'severe_deficit_clay') {
+      const base = createInitialDemoFields();
+      setStore((prev) => ({ ...prev, systemMode: 'simulation', weatherPreset: 'dry', fields: base }));
+      setActiveTab('overview');
+      return;
+    }
+
+    if (presetId === 'high_etc_pre_stress') {
+      const base = createInitialDemoFields();
+      base[1] = {
+        ...base[1],
+        cropType: 'Grapes',
+        variety: 'Thompson Seedless',
+        growthStage: 'Flowering/Fruit Set',
+        soilType: 'Loamy',
+        moisture: 26,
+        adcValue: moistureToDemoAdc(26),
+        baselineThreshold: 35,
+        calibrationStatus: 'CALIBRATED',
+        sensorCalibrated: true,
+        sensorStatus: 'nominal',
+        lastUpdated: ts,
+      };
+      setStore((prev) => ({ ...prev, systemMode: 'simulation', weatherPreset: 'heatwave', fields: base }));
+      setActiveTab('overview');
+      return;
+    }
+
+    if (presetId === 'low_moisture_heavy_rain') {
+      const base = createInitialDemoFields();
+      setStore((prev) => ({ ...prev, systemMode: 'simulation', weatherPreset: 'heavy_rain', fields: base }));
+      setActiveTab('overview');
+      return;
+    }
+
+    if (presetId === 'sandy_vs_clay_contrast') {
+      setStore((prev) => ({
+        ...prev,
+        systemMode: 'simulation',
+        weatherPreset: 'dry',
+        fields: createContrastDemoFields(),
+      }));
+      setActiveTab('overview');
+      return;
+    }
+
+    if (presetId === 'incomplete_weather') {
+      const base = createInitialDemoFields();
+      setStore((prev) => ({ ...prev, systemMode: 'simulation', weatherPreset: 'incomplete', fields: base }));
+      setActiveTab('overview');
+    }
+  };
+
+  const handleFarmerDecision = (action: 'Approved' | 'Dismissed') => {
+    if (!approvalFieldId) return;
+    const field = store.fields.find((f) => f.id === approvalFieldId);
+    if (!field) return;
+    const evalRes = evaluations[field.id];
+    const effSensor = getEffectiveSensorStatus(field, store.systemMode);
+    if (action === 'Approved' && evalRes.status === 'REVIEW') return;
+
+    const tag = getDataSourceTag(field.dataSource, store.systemMode);
+    const snap = buildSnapshotKey(
+      field.moisture,
+      field.baselineThreshold,
+      weather.rainfallMm,
+      effSensor,
+      field.soilType,
+      field.calibrationStatus
+    );
+    const ts = formatReadingTime(new Date());
+
+    const entry = createAuditEntry({
+      field,
+      rainfallMm: weather.rainfallMm,
+      recommendation: evalRes.status,
+      farmerAction: action,
+      dataSourceTag: tag,
+      effectiveMoisture: effSensor === 'offline' ? null : field.moisture,
+      note:
+        action === 'Approved'
+          ? `Farmer approved irrigation (${evalRes.diagnostics.dataIntegrity.dataConfidenceLabel} — demo only, no physical pump connected).`
+          : `Farmer dismissed irrigation recommendation (${evalRes.diagnostics.dataIntegrity.dataConfidenceLabel}).`,
+    });
+
+    setStore((prev) => ({
+      ...prev,
+      fields: prev.fields.map((f) =>
+        f.id === field.id
+          ? {
+              ...f,
+              approvalAction: action,
+              approvalTimestamp: ts,
+              approvalSnapshotKey: snap,
+            }
+          : f
+      ),
+      historyLog: [entry, ...prev.historyLog],
+    }));
+    setApprovalFieldId(null);
+  };
+
+  if (!store.farm || forceOnboarding) {
+    return <FarmOnboarding onComplete={handleCompleteOnboarding} />;
+  }
+
+  const detailField = detailFieldId
+    ? store.fields.find((f) => f.id === detailFieldId) ?? null
+    : null;
+  const approvalField = approvalFieldId
+    ? store.fields.find((f) => f.id === approvalFieldId) ?? null
+    : null;
+
+  return (
+    <div className="min-h-screen bg-[#f8fafc] text-[#0f172a] flex flex-col">
+      <TopNav
+        farm={store.farm}
+        fieldCount={store.fields.length}
+        activeTab={activeTab}
+        systemMode={store.systemMode}
+        currentTime={currentTime}
+        drawerOpen={drawerOpen}
+        onSelectTab={setActiveTab}
+        onToggleDrawer={() => setDrawerOpen((prev) => !prev)}
+      />
+
+      <main className="mx-auto w-full max-w-[1320px] flex-1 px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+        {drawerOpen && activeTab !== 'hardware' && (
+          <SimulationPanel
+            compact
+            fields={store.fields}
+            systemMode={store.systemMode}
+            weatherPreset={store.weatherPreset}
+            activeTestPreset={activeTestPreset}
+            onModeChange={handleModeChange}
+            onWeatherChange={handleWeatherChange}
+            onMoistureChange={handleMoistureChange}
+            onCalibrationChange={handleCalibrationChange}
+            onRunTestPreset={handleRunTestPreset}
+            onResetReadings={handleResetReadings}
+          />
+        )}
+
+        {activeTab === 'overview' && (
+          <OverviewTab
+            fields={store.fields}
+            evaluations={evaluations}
+            summary={summary}
+            weather={weather}
+            systemMode={store.systemMode}
+            onSelectField={setDetailFieldId}
+            onOpenApproval={setApprovalFieldId}
+            onOpenAddField={() => setActiveTab('fields')}
+          />
+        )}
+
+        {activeTab === 'fields' && (
+          <FieldManager
+            fields={store.fields}
+            onSaveField={handleSaveField}
+            onDeleteField={handleDeleteField}
+          />
+        )}
+
+        {activeTab === 'hardware' && (
+          <SimulationPanel
+            fields={store.fields}
+            systemMode={store.systemMode}
+            weatherPreset={store.weatherPreset}
+            activeTestPreset={activeTestPreset}
+            onModeChange={handleModeChange}
+            onWeatherChange={handleWeatherChange}
+            onMoistureChange={handleMoistureChange}
+            onCalibrationChange={handleCalibrationChange}
+            onRunTestPreset={handleRunTestPreset}
+            onResetReadings={handleResetReadings}
+          />
+        )}
+
+        {activeTab === 'validation' && (
+          <ValidationTestSuiteTab onApplyPreset={handleRunTestPreset} />
+        )}
+
+        {activeTab === 'history' && (
+          <AdvisoryHistoryTab entries={store.historyLog} />
+        )}
+
+        {activeTab === 'settings' && (
+          <FarmSettings
+            farm={store.farm}
+            onSaveFarm={handleSaveFarm}
+            onResetWorkspace={handleResetWorkspace}
+          />
+        )}
+      </main>
+
+      <footer className="mt-6 border-t border-[#e2e8f0] bg-white">
+        <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-[#64748b]">
+          <p>
+            ARVUM 2.2 · Agricultural Logic Audit & Correction · Farmer-controlled decision support persisted in browser localStorage. Benchmarks labeled [FAO-56 Literature Derived], [Demonstration Benchmark], or [Provisional].
+          </p>
+          <p className="whitespace-nowrap">
+            {store.farm.district}, {store.farm.state}, {store.farm.country}
+          </p>
+        </div>
+      </footer>
+
+      <FieldDetailModal
+        field={detailField}
+        recommendation={detailField ? evaluations[detailField.id] : null}
+        weather={weather}
+        systemMode={store.systemMode}
+        onClose={() => setDetailFieldId(null)}
+        onOpenApproval={setApprovalFieldId}
+      />
+
+      <FarmerApprovalModal
+        open={approvalField !== null}
+        field={approvalField}
+        weather={weather}
+        recommendation={approvalField ? evaluations[approvalField.id] : null}
+        dataSourceTag={
+          approvalField
+            ? getDataSourceTag(approvalField.dataSource, store.systemMode)
+            : null
+        }
+        onApprove={() => handleFarmerDecision('Approved')}
+        onDismiss={() => handleFarmerDecision('Dismissed')}
+        onClose={() => setApprovalFieldId(null)}
+      />
+    </div>
+  );
+}
+
+
+// Public routes are deliberately kept outside DashboardApp. This means the
+// landing page and public demo never mount the persistence-owning dashboard.
+
+function getCurrentRoute(): AppRoute {
+  return readRoute(window.location);
+}
+
+export default function App() {
+  const [route, setRoute] = useState<AppRoute>(getCurrentRoute);
+
+  const syncRoute = useCallback(() => {
+    setRoute(getCurrentRoute());
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, [syncRoute]);
+
+  useEffect(() => {
+    if (route.path === '/' && route.section) {
+      const id = route.section;
+      window.requestAnimationFrame(() => {
+        document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+  }, [route.path, route.section]);
+
+  if (route.path === '/demo') return <SimulatedDemoPage />;
+  if (route.path === '/' || route.path === '') return <LandingPage />;
+  if (route.path === '/app' || route.path.startsWith('/app/')) {
+    return <DashboardApp forceOnboarding={route.path === '/app/onboarding'} />;
+  }
+
+  return (
+    <main className="min-h-screen grid place-items-center bg-[#f7f8f3] px-6">
+      <div className="max-w-md text-center">
+        <p className="text-sm font-semibold uppercase tracking-[0.18em] text-emerald-800">ARVUM</p>
+        <h1 className="mt-3 font-display text-3xl font-bold text-slate-900">Page not found</h1>
+        <p className="mt-3 text-slate-600">The page you requested does not exist.</p>
+        <a className="mt-6 inline-flex rounded-full bg-emerald-900 px-5 py-3 text-sm font-semibold text-white" href="/">Return to ARVUM</a>
+      </div>
+    </main>
+  );
+}
+
+
+
+==========================================================================================
+FILE: src/main.tsx
+==========================================================================================
+import {createRoot} from 'react-dom/client';
+import App from './App.tsx';
+import './index.css';
+
+createRoot(document.getElementById('root')!).render(<App />);
+
+
+
+==========================================================================================
+FILE: src/routing/route.ts
+==========================================================================================
+export interface AppRoute {
+  path: string;
+  search: string;
+  section: string | null;
+}
+
+function decodeSection(value: string): string | null {
+  if (!value) return null;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+/** Parse routes without relying on module-level state. */
+export function readRoute(locationLike: Pick<Location, 'protocol' | 'pathname' | 'search' | 'hash'>): AppRoute {
+  if (locationLike.protocol === 'file:') {
+    const raw = locationLike.hash.replace(/^#/, '');
+
+    if (raw.startsWith('/section/')) {
+      return { path: '/', search: '', section: decodeSection(raw.slice('/section/'.length)) };
+    }
+
+    if (raw.startsWith('/')) {
+      const queryIndex = raw.indexOf('?');
+      return {
+        path: queryIndex >= 0 ? raw.slice(0, queryIndex) || '/' : raw || '/',
+        search: queryIndex >= 0 ? raw.slice(queryIndex) : '',
+        section: null,
+      };
+    }
+
+    // A bare file:// hash is a landing-page anchor, never a remembered app route.
+    return { path: '/', search: '', section: decodeSection(raw) };
+  }
+
+  return {
+    path: locationLike.pathname || '/',
+    search: locationLike.search,
+    section: decodeSection(locationLike.hash.replace(/^#/, '')),
+  };
+}
+
+export function sectionHref(sectionId: string, protocol: string): string {
+  return protocol === 'file:'
+    ? `#/section/${encodeURIComponent(sectionId)}`
+    : `#${encodeURIComponent(sectionId)}`;
+}
+
+export function appRouteHref(path: string, protocol: string): string {
+  return protocol === 'file:' ? `#${path.startsWith('/') ? path : `/${path}`}` : path;
+}
+
+
+
+==========================================================================================
+FILE: src/routing/route.test.ts
+==========================================================================================
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { appRouteHref, readRoute, sectionHref } from './route.ts';
+
+const location = (protocol: string, hash = '', pathname = '/', search = '') => ({
+  protocol,
+  pathname,
+  search,
+  hash,
+});
+
+test('file routes are self-describing and do not retain prior application routes', () => {
+  assert.deepEqual(readRoute(location('file:', '#/section/problem-context')), {
+    path: '/', search: '', section: 'problem-context',
+  });
+  assert.deepEqual(readRoute(location('file:', '#/app/onboarding')), {
+    path: '/app/onboarding', search: '', section: null,
+  });
+  assert.deepEqual(readRoute(location('file:', '#problem-context')), {
+    path: '/', search: '', section: 'problem-context',
+  });
+});
+
+test('file application routes preserve query strings', () => {
+  assert.deepEqual(readRoute(location('file:', '#/app/overview?demo=true')), {
+    path: '/app/overview', search: '?demo=true', section: null,
+  });
+});
+
+test('malformed encoded file section does not throw', () => {
+  assert.deepEqual(readRoute(location('file:', '#/section/%E0%A4%A')), {
+    path: '/', search: '', section: null,
+  });
+});
+
+test('HTTP routes keep pathname, query and section separate', () => {
+  assert.deepEqual(readRoute(location('https:', '#problem-context', '/app/overview', '?demo=true')), {
+    path: '/app/overview', search: '?demo=true', section: 'problem-context',
+  });
+});
+
+test('navigation href helpers use separate file route namespaces', () => {
+  assert.equal(sectionHref('problem-context', 'file:'), '#/section/problem-context');
+  assert.equal(appRouteHref('/app/onboarding', 'file:'), '#/app/onboarding');
+  assert.equal(sectionHref('problem-context', 'https:'), '#problem-context');
+});
+
+test('browser back/forward targets can be reconstructed from each file URL', () => {
+  const landingSection = readRoute(location('file:', '#/section/problem-context'));
+  const onboarding = readRoute(location('file:', '#/app/onboarding'));
+  const backTarget = readRoute(location('file:', '#/section/problem-context'));
+  const forwardTarget = readRoute(location('file:', '#/app/onboarding'));
+  assert.equal(landingSection.path, '/');
+  assert.equal(landingSection.section, 'problem-context');
+  assert.equal(onboarding.path, '/app/onboarding');
+  assert.deepEqual(backTarget, landingSection);
+  assert.deepEqual(forwardTarget, onboarding);
+});
+
+
+
+==========================================================================================
+FILE: src/pages/LandingPage.tsx
+==========================================================================================
+import { ArrowDown, ArrowRight, CheckCircle2, Droplets, Leaf, ShieldCheck, Sprout, Waves, Compass, ClipboardList, Info } from 'lucide-react';
+import { sectionHref, appRouteHref } from '../routing/route';
+
+function BrandMark() {
+  return (
+    <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-950 text-white shadow-sm" aria-hidden="true">
+      <Sprout size={22} strokeWidth={1.8} />
+    </span>
+  );
+}
+
+function LandscapeIllustration() {
+  return (
+    <div className="relative isolate min-h-[360px] overflow-hidden rounded-[2rem] bg-[#dce9d6] shadow-[0_30px_80px_-42px_rgba(20,65,43,.45)] sm:min-h-[440px]">
+      <div className="absolute inset-0 bg-[linear-gradient(180deg,#dcebdc_0%,#eaf0df_50%,#c6d9b9_100%)]" />
+      <div className="absolute -right-12 top-10 h-36 w-36 rounded-full bg-[#f7edc7] blur-[1px]" />
+      <svg viewBox="0 0 720 480" className="absolute inset-0 h-full w-full" role="img" aria-label="Illustration of terraced green agricultural fields beneath a soft morning sky" preserveAspectRatio="xMidYMid slice">
+        <path d="M0 250 C120 180 210 208 320 172 C450 130 560 165 720 100 L720 480 L0 480Z" fill="#9dbb8d" />
+        <path d="M0 292 C130 225 240 270 360 220 C500 164 590 206 720 148 L720 480 L0 480Z" fill="#739b70" />
+        <path d="M0 338 C150 260 260 320 390 270 C520 220 630 245 720 205 L720 480 L0 480Z" fill="#4e805c" />
+        <path d="M0 380 C160 300 270 362 420 315 C540 278 630 292 720 260 L720 480 L0 480Z" fill="#2f674c" />
+        <path d="M0 418 C150 354 280 405 430 365 C560 330 650 344 720 320 L720 480 L0 480Z" fill="#1d503d" />
+        {[0,1,2,3,4].map((n) => <path key={n} d={`M${-40+n*6} ${300+n*38} C150 ${235+n*35} 255 ${300+n*35} 390 ${250+n*35} S610 ${220+n*35} 760 ${190+n*35}`} fill="none" stroke="#d7e3bd" strokeWidth="3" opacity=".65" />)}
+        <g fill="none" stroke="#e9f0d8" strokeWidth="2" opacity=".75">
+          <path d="M60 360 C130 330 185 335 235 350"/><path d="M430 315 C510 285 580 285 650 296"/><path d="M180 420 C250 395 305 400 360 414"/>
+        </g>
+        <g fill="#285a42" opacity=".8"><path d="M92 242l-10 46h20z"/><path d="M116 230l-12 56h24z"/><path d="M630 192l-12 50h24z"/><path d="M660 180l-13 58h26z"/></g>
+        <g fill="#f7f5e8" opacity=".7"><circle cx="128" cy="92" r="3"/><circle cx="184" cy="130" r="2"/><circle cx="535" cy="84" r="3"/><circle cx="580" cy="120" r="2"/></g>
+      </svg>
+      <div className="absolute left-5 top-5 rounded-full border border-white/70 bg-white/75 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[.16em] text-emerald-950 backdrop-blur-md sm:left-7 sm:top-7">
+        Field-aware decision support
+      </div>
+      <div className="absolute bottom-5 left-5 right-5 rounded-2xl border border-white/60 bg-white/80 p-4 shadow-lg backdrop-blur-xl sm:bottom-7 sm:left-7 sm:right-7 sm:p-5">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-[.18em] text-emerald-800">Built around the field</p>
+            <p className="mt-1 text-lg font-semibold tracking-tight text-slate-900">Context before action.</p>
+          </div>
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-900 text-white"><Waves size={20}/></div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function LandingPage() {
+  const protocol = typeof window === 'undefined' ? 'https:' : window.location.protocol;
+  const section = (id: string) => sectionHref(id, protocol);
+  const app = (path: string) => appRouteHref(path, protocol);
+
+  return (
+    <div className="min-h-screen overflow-hidden bg-[#f7f8f3] text-slate-900">
+      <a href="#main-content" className="sr-only z-50 rounded-full bg-white px-4 py-2 text-emerald-950 focus:not-sr-only focus:fixed focus:left-4 focus:top-4">Skip to content</a>
+      <header className="sticky top-0 z-40 px-3 pt-3 sm:px-6 sm:pt-5">
+        <nav aria-label="Main navigation" className="mx-auto flex max-w-7xl items-center justify-between rounded-full border border-white/80 bg-white/85 px-4 py-3 shadow-[0_12px_40px_-28px_rgba(15,45,30,.4)] backdrop-blur-xl sm:px-6">
+          <a href={app('/')} className="flex items-center gap-3 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-emerald-700">
+            <BrandMark />
+            <span><span className="block font-display text-lg font-extrabold tracking-tight">ARVUM</span><span className="-mt-0.5 block text-[9px] font-semibold uppercase tracking-[.2em] text-emerald-800">Smarter irrigation</span></span>
+          </a>
+          <div className="hidden items-center gap-7 text-sm font-medium text-slate-600 md:flex">
+            <a className="hover:text-emerald-900" href={section('approach')}>Our approach</a>
+            <a className="hover:text-emerald-900" href={section('advisory')}>The advisory</a>
+            <a className="hover:text-emerald-900" href={section('about')}>About ARVUM</a>
+          </div>
+          <a href={app('/app')} className="inline-flex items-center gap-2 rounded-full bg-emerald-950 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-emerald-700 sm:px-5 sm:text-sm">Get started <ArrowRight size={15}/></a>
+        </nav>
+      </header>
+
+      <main id="main-content">
+        <section className="mx-auto grid max-w-7xl items-center gap-10 px-5 pb-16 pt-12 sm:px-8 sm:pb-24 sm:pt-20 lg:grid-cols-[1.02fr_.98fr] lg:gap-14 lg:pt-24">
+          <div className="max-w-2xl">
+            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-900/10 bg-white/70 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[.16em] text-emerald-900"><span className="h-1.5 w-1.5 rounded-full bg-emerald-600"/> Precision irrigation advisory</div>
+            <h1 className="mt-7 font-display text-[clamp(2.9rem,6.3vw,5.7rem)] font-extrabold leading-[.99] tracking-[-.065em] text-[#173d2c]">Make every drop <span className="text-[#7c9b61]">count.</span></h1>
+            <p className="mt-7 max-w-xl text-base leading-8 text-slate-600 sm:text-lg">A farmer-controlled decision-support prototype that brings field conditions, crop context and weather information together to help guide irrigation decisions.</p>
+            <div className="mt-9 flex flex-col gap-3 sm:flex-row">
+              <a href={app('/app')} className="inline-flex items-center justify-center gap-3 rounded-full bg-emerald-950 px-6 py-4 text-sm font-semibold text-white shadow-[0_14px_30px_-16px_rgba(6,78,59,.8)] transition hover:-translate-y-0.5 hover:bg-emerald-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-emerald-700">Set up your farm <ArrowRight size={17}/></a>
+              <a href={app('/demo')} className="inline-flex items-center justify-center gap-2 rounded-full border border-emerald-950/15 bg-white/70 px-6 py-4 text-sm font-semibold text-emerald-950 transition hover:bg-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-emerald-700">Explore simulated demo <ArrowDown size={16}/></a>
+            </div>
+            <div className="mt-10 flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-emerald-950/10 pt-6 text-xs font-medium text-slate-500">
+              <span className="inline-flex items-center gap-2"><ShieldCheck size={15} className="text-emerald-800"/> Farmer remains in control</span>
+              <span className="inline-flex items-center gap-2"><Droplets size={15} className="text-emerald-800"/> Three advisory outcomes</span>
+            </div>
+          </div>
+          <LandscapeIllustration />
+        </section>
+
+        <section id="approach" className="scroll-mt-28 bg-[#eaf0e5] py-20 sm:py-24">
+          <div className="mx-auto max-w-7xl px-5 sm:px-8">
+            <div className="max-w-2xl"><p className="text-xs font-bold uppercase tracking-[.2em] text-emerald-800">The challenge</p><h2 className="mt-4 font-display text-3xl font-bold tracking-tight text-[#173d2c] sm:text-5xl">Irrigation decisions need more than a single reading.</h2><p className="mt-5 text-base leading-8 text-slate-600">Soil, crop stage, weather and the reliability of available information all matter. ARVUM is designed to bring those inputs into one explainable advisory workflow.</p></div>
+            <div className="mt-12 grid gap-4 md:grid-cols-3">
+              <article className="rounded-3xl border border-white/80 bg-white/75 p-7"><span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#e5efdf] text-emerald-900"><Droplets size={21}/></span><h3 className="mt-6 text-lg font-bold text-slate-900">Water context</h3><p className="mt-3 text-sm leading-7 text-slate-600">Consider soil-water information and rainfall context rather than treating a moisture value in isolation.</p></article>
+              <article className="rounded-3xl border border-white/80 bg-white/75 p-7"><span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#e5efdf] text-emerald-900"><Leaf size={21}/></span><h3 className="mt-6 text-lg font-bold text-slate-900">Crop context</h3><p className="mt-3 text-sm leading-7 text-slate-600">Keep crop variety and growth stage visible as part of the information used to assess a field.</p></article>
+              <article className="rounded-3xl border border-white/80 bg-white/75 p-7"><span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#e5efdf] text-emerald-900"><CheckCircle2 size={21}/></span><h3 className="mt-6 text-lg font-bold text-slate-900">Data awareness</h3><p className="mt-3 text-sm leading-7 text-slate-600">Make missing, uncertain, simulated or unverified information visible instead of hiding its limitations.</p></article>
+            </div>
+          </div>
+        </section>
+
+        <section id="advisory" className="scroll-mt-28 py-20 sm:py-24">
+          <div className="mx-auto max-w-7xl px-5 sm:px-8">
+            <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end"><div className="max-w-2xl"><p className="text-xs font-bold uppercase tracking-[.2em] text-emerald-800">The advisory</p><h2 className="mt-4 font-display text-3xl font-bold tracking-tight text-[#173d2c] sm:text-5xl">Three clear outcomes. Farmer judgement stays central.</h2></div><p className="max-w-sm text-sm leading-7 text-slate-600">These are the prototype's three recommendation labels. This explainer is educational and does not reproduce calculation thresholds.</p></div>
+            <div className="mt-12 grid gap-4 lg:grid-cols-3">
+              <article className="rounded-3xl border border-emerald-900/10 bg-white p-7 shadow-[0_18px_55px_-42px_rgba(20,65,43,.5)]"><span className="rounded-full bg-emerald-50 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[.16em] text-emerald-800">Outcome 01</span><h3 className="mt-6 font-display text-2xl font-bold text-emerald-950">IRRIGATE</h3><p className="mt-3 text-sm leading-7 text-slate-600">The advisory indicates that irrigation should be considered. The farmer reviews the supporting information and makes the decision.</p></article>
+              <article className="rounded-3xl border border-amber-900/10 bg-white p-7 shadow-[0_18px_55px_-42px_rgba(20,65,43,.5)]"><span className="rounded-full bg-amber-50 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[.16em] text-amber-800">Outcome 02</span><h3 className="mt-6 font-display text-2xl font-bold text-amber-900">WAIT</h3><p className="mt-3 text-sm leading-7 text-slate-600">The available information does not currently indicate that irrigation is needed. Conditions can be reviewed again as they change.</p></article>
+              <article className="rounded-3xl border border-slate-900/10 bg-white p-7 shadow-[0_18px_55px_-42px_rgba(20,65,43,.5)]"><span className="rounded-full bg-slate-100 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[.16em] text-slate-700">Outcome 03</span><h3 className="mt-6 font-display text-2xl font-bold text-slate-800">REVIEW</h3><p className="mt-3 text-sm leading-7 text-slate-600">The farmer checks the information identified as missing, uncertain, or requiring verification before making a decision.</p></article>
+            </div>
+          </div>
+        </section>
+
+        <section id="about" className="scroll-mt-28 bg-[#173d2c] py-16 text-white sm:py-20">
+          <div className="mx-auto flex max-w-7xl flex-col gap-8 px-5 sm:px-8 md:flex-row md:items-center md:justify-between"><div className="max-w-2xl"><p className="text-xs font-bold uppercase tracking-[.2em] text-[#b9d2a7]">About ARVUM</p><h2 className="mt-4 font-display text-3xl font-bold tracking-tight sm:text-4xl">Smarter irrigation. Stronger harvests.</h2><p className="mt-4 text-sm leading-7 text-emerald-50/75">ARVUM is a precision-irrigation advisory prototype being developed for smallholder farming contexts, with an initial focus on Nashik, Maharashtra. It is a decision-support concept, not a validated field deployment.</p></div><a href={app('/app')} className="inline-flex shrink-0 items-center justify-center gap-3 rounded-full bg-[#dbe9ce] px-6 py-4 text-sm font-bold text-emerald-950 transition hover:bg-white">Begin setup <ArrowRight size={17}/></a></div>
+        </section>
+      </main>
+      <footer className="bg-[#102d22] px-5 py-7 pb-24 text-xs text-emerald-50/65 sm:px-8 md:pb-7"><div className="mx-auto flex max-w-7xl flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"><span>© {new Date().getFullYear()} ARVUM · Smarter irrigation. Stronger harvests.</span><span>Prototype · Farmer-controlled decision support · No live hardware connection</span></div></footer>
+      <nav aria-label="Mobile section navigation" className="fixed inset-x-3 bottom-3 z-50 grid grid-cols-3 rounded-2xl border border-white/80 bg-white/90 p-2 shadow-[0_16px_45px_-20px_rgba(15,45,30,.45)] backdrop-blur-xl md:hidden">
+        <a href={section('approach')} className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] font-semibold text-slate-600 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700"><Compass size={17}/>Approach</a>
+        <a href={section('advisory')} className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] font-semibold text-slate-600 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700"><ClipboardList size={17}/>Advisory</a>
+        <a href={section('about')} className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] font-semibold text-slate-600 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700"><Info size={17}/>About</a>
+      </nav>
+    </div>
+  );
+}
+
+
+
+==========================================================================================
+FILE: src/pages/SimulatedDemoPage.tsx
+==========================================================================================
+import { useState } from 'react';
+import { ArrowLeft, ArrowRight, FlaskConical, ShieldCheck } from 'lucide-react';
+import { appRouteHref } from '../routing/route';
+
+type DemoOutcome = 'IRRIGATE' | 'WAIT' | 'REVIEW';
+const scenarios: Array<{ outcome: DemoOutcome; title: string; context: string; explanation: string; tone: string }> = [
+  { outcome: 'IRRIGATE', title: 'Irrigation may be appropriate', context: 'Illustrative field context', explanation: 'The advisory presents an irrigation consideration for the farmer to review. This is a teaching example, not a calculation from a real field.', tone: 'border-emerald-200 bg-emerald-50 text-emerald-900' },
+  { outcome: 'WAIT', title: 'Continue observing conditions', context: 'Illustrative field context', explanation: 'The advisory presents a wait outcome based on an example scenario. The farmer can reassess when field or weather information changes.', tone: 'border-amber-200 bg-amber-50 text-amber-900' },
+  { outcome: 'REVIEW', title: 'Check the information first', context: 'Illustrative field context', explanation: 'The farmer checks the information identified as missing, uncertain, or requiring verification before making a decision.', tone: 'border-slate-200 bg-slate-100 text-slate-800' },
+];
+
+export function SimulatedDemoPage() {
+  const [selected, setSelected] = useState<DemoOutcome>('REVIEW');
+  const active = scenarios.find((item) => item.outcome === selected)!;
+  const protocol = typeof window === 'undefined' ? 'https:' : window.location.protocol;
+  const homeHref = appRouteHref('/', protocol);
+  const setupHref = appRouteHref('/app', protocol);
+
+  return (
+    <main className="min-h-screen bg-[#f7f8f3] px-4 py-6 text-slate-900 sm:px-8 sm:py-10">
+      <div className="mx-auto max-w-5xl">
+        <a href={homeHref} className="inline-flex items-center gap-2 text-sm font-semibold text-emerald-900 hover:text-emerald-700"><ArrowLeft size={16}/> Back to ARVUM</a>
+        <div className="mt-8 rounded-[2rem] border border-emerald-900/10 bg-white p-6 shadow-[0_24px_70px_-48px_rgba(20,65,43,.45)] sm:p-10">
+          <div className="flex flex-wrap items-center gap-2"><span className="inline-flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[.16em] text-emerald-900"><FlaskConical size={13}/> Simulated experience</span><span className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[.16em] text-slate-600"><ShieldCheck size={13}/> No farm data is changed</span></div>
+          <p className="mt-8 text-xs font-bold uppercase tracking-[.2em] text-emerald-800">ARVUM · Interactive explainer</p>
+          <h1 className="mt-3 max-w-2xl font-display text-3xl font-extrabold tracking-tight text-[#173d2c] sm:text-5xl">Explore the three advisory outcomes.</h1>
+          <p className="mt-5 max-w-2xl text-sm leading-7 text-slate-600">Choose an example outcome to understand how ARVUM communicates an advisory. These are illustrative descriptions only; they do not run the agricultural engine or represent a live field evaluation.</p>
+          <div className="mt-9 grid gap-3 sm:grid-cols-3" role="group" aria-label="Choose an illustrative advisory outcome">
+            {scenarios.map((scenario) => <button key={scenario.outcome} type="button" onClick={() => setSelected(scenario.outcome)} aria-pressed={selected === scenario.outcome} className={`rounded-2xl border px-4 py-5 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-emerald-700 ${selected === scenario.outcome ? 'border-emerald-900 bg-emerald-950 text-white shadow-lg' : 'border-slate-200 bg-white text-slate-800 hover:border-emerald-800/40 hover:bg-emerald-50/50'}`}><span className="block text-[10px] font-bold uppercase tracking-[.15em] opacity-70">Example outcome</span><span className="mt-2 block text-lg font-bold">{scenario.outcome}</span></button>)}
+          </div>
+          <section className={`mt-5 rounded-3xl border p-6 sm:p-8 ${active.tone}`} aria-live="polite" aria-atomic="true">
+            <p className="text-[10px] font-bold uppercase tracking-[.18em] opacity-70">{active.context}</p>
+            <h2 className="mt-3 font-display text-2xl font-bold">{active.title}</h2>
+            <p className="mt-3 max-w-2xl text-sm leading-7">{active.explanation}</p>
+            <p className="mt-6 border-t border-current/15 pt-4 text-xs font-semibold">The farmer remains responsible for the final decision. No pump or irrigation equipment is controlled by this demo.</p>
+          </section>
+          <div className="mt-8 flex flex-col gap-3 border-t border-slate-100 pt-7 sm:flex-row sm:items-center sm:justify-between"><p className="max-w-xl text-xs leading-6 text-slate-500">This public demo uses temporary page state only. It does not load or modify the saved farm workspace, calibration records or advisory history.</p><a href={setupHref} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-emerald-950 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-800">Set up your farm <ArrowRight size={16}/></a></div>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+
+
+==========================================================================================
+FILE: src/index.css
+==========================================================================================
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-forest: #064e3b;
+  --color-emerald-brand: #10b981;
+  --color-canvas: #f8fafc;
+  --color-surface-alt: #f1f5f9;
+  --color-hairline: #e2e8f0;
+  --color-ink: #0f172a;
+  --color-muted: #64748b;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #f8fafc;
+    color: #0f172a;
+    scroll-behavior: smooth;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom precision range input */
+input[type="range"].arvum-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 9999px;
+  background: #e2e8f0;
+  outline: none;
+}
+
+input[type="range"].arvum-slider:focus-visible {
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.28);
+}
+
+input[type="range"].arvum-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #064e3b;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].arvum-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+input[type="range"].arvum-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #064e3b;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].arvum-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+input[type="range"].arvum-slider:disabled::-webkit-slider-thumb {
+  cursor: not-allowed;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
