@@ -1771,3 +1771,226 @@ describe('24. Prompt 08B: F-09, F-10, F-12, F-13, F-14, F-15, F-16, F-18 hardeni
   });
 });
 
+// =============================================================================
+// Prompt 08C — F-21 Strict Weather Unit Validation Regression Tests
+// =============================================================================
+
+describe('25. Prompt 08C: F-21 strict unit validation (precipitation, rain, hourly ET0)', () => {
+  it('1 & 4. preserves numeric totals when precipitation and rain explicitly supply mm units', () => {
+    const payload = buildEcmwfIfsPayload({
+      hours: 48,
+      precipAtHour: (i) => (i < 24 ? 0.5 : 0.25),
+      rainAtHour: (i) => (i < 24 ? 0.4 : 0.2),
+    });
+    const res = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(payload)) });
+    assert.equal(res.projectionEligible, true);
+    assert.equal(res.envelope.precipitationSummary?.unit, 'mm');
+    assert.equal(res.envelope.precipitationSummary?.totalMmOrNull, 12);
+    assert.equal(res.envelope.precipitation48hSummary?.unit, 'mm');
+    assert.equal(res.envelope.precipitation48hSummary?.totalMmOrNull, 18);
+    assert.equal(res.envelope.rainSummary?.unit, 'mm');
+    assert.equal(res.envelope.rainSummary?.totalMmOrNull, 9.6);
+    assert.equal(res.envelope.rain48hSummary?.unit, 'mm');
+    assert.equal(res.envelope.rain48hSummary?.totalMmOrNull, 14.4);
+  });
+
+  it('2 & 10 & 12. rejects missing precipitation unit (omitted or blank) without assuming mm or zero and blocks projection', () => {
+    for (const mode of ['omitted', 'blank'] as const) {
+      const payload = buildEcmwfIfsPayload({
+        hours: 48,
+        precipAtHour: () => 1.0,
+      });
+      const units = payload.hourly_units as Record<string, string>;
+      if (mode === 'omitted') {
+        delete units.precipitation;
+      } else {
+        units.precipitation = '   ';
+      }
+      const res = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(payload)) });
+      assert.equal(res.envelope.precipitationSummary?.unit, 'missing', mode);
+      assert.equal(res.envelope.precipitationSummary?.totalMmOrNull, null, mode);
+      assert.equal(res.envelope.precipitation48hSummary?.unit, 'missing', mode);
+      assert.equal(res.envelope.precipitation48hSummary?.totalMmOrNull, null, mode);
+      assert.equal(res.projectionEligible, false, mode);
+      assert.ok(res.blockedReasons.includes('MISSING_PRECIP_UNIT'), mode);
+
+      const proj = projectEnvelopeToWeatherSnapshot({
+        envelope: res.envelope,
+        snapshotId: `wx-f21-missing-precip-${mode}`,
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(proj.ok, false, mode);
+      if (!proj.ok) {
+        assert.ok(proj.reasons.includes('INVALID_PRECIPITATION_UNIT:missing'), mode);
+      }
+    }
+  });
+
+  it('3 & 10 & 12. rejects unsupported precipitation units (including Open-Meteo "undefined" sentinel) and blocks projection', () => {
+    for (const badUnit of ['in', 'cm', 'undefined']) {
+      const payload = buildEcmwfIfsPayload({
+        hours: 48,
+        precipAtHour: () => 0.5,
+      });
+      (payload.hourly_units as Record<string, string>).precipitation = badUnit;
+      const res = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(payload)) });
+      assert.equal(res.envelope.precipitationSummary?.unit, badUnit);
+      assert.equal(res.envelope.precipitationSummary?.totalMmOrNull, null);
+      assert.equal(res.envelope.precipitation48hSummary?.unit, badUnit);
+      assert.equal(res.envelope.precipitation48hSummary?.totalMmOrNull, null);
+      assert.equal(res.projectionEligible, false);
+      assert.ok(res.blockedReasons.includes(`INVALID_PRECIP_UNIT:${badUnit}`));
+
+      const proj = projectEnvelopeToWeatherSnapshot({
+        envelope: res.envelope,
+        snapshotId: `wx-f21-bad-precip-${badUnit}`,
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(proj.ok, false);
+      if (!proj.ok) {
+        assert.ok(proj.reasons.includes(`INVALID_PRECIPITATION_UNIT:${badUnit}`));
+      }
+    }
+  });
+
+  it('5 & 6 & 10 & 12. rejects missing or unsupported rain units when rain values are present (including hours 24-47 only) without substituting precipitation', () => {
+    // Missing rain unit with numeric rain values in first 24h
+    const missingRain = buildEcmwfIfsPayload({
+      hours: 48,
+      precipAtHour: () => 0.5,
+      rainAtHour: () => 0.3,
+    });
+    delete (missingRain.hourly_units as Record<string, string>).rain;
+    const missRes = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(missingRain)) });
+    assert.equal(missRes.envelope.rainSummary?.unit, 'missing');
+    assert.equal(missRes.envelope.rainSummary?.totalMmOrNull, null);
+    assert.equal(missRes.envelope.rain48hSummary?.unit, 'missing');
+    assert.equal(missRes.envelope.rain48hSummary?.totalMmOrNull, null);
+    assert.equal(missRes.projectionEligible, false);
+    assert.ok(missRes.blockedReasons.includes('MISSING_RAIN_UNIT'));
+    assert.equal(missRes.envelope.precipitationSummary?.totalMmOrNull, 12);
+
+    const missProj = projectEnvelopeToWeatherSnapshot({
+      envelope: missRes.envelope,
+      snapshotId: 'wx-f21-missing-rain',
+      evaluatedAtUtc: T_EVAL_UTC,
+    });
+    assert.equal(missProj.ok, false);
+    if (!missProj.ok) {
+      assert.ok(missProj.reasons.includes('INVALID_RAIN_UNIT:missing'));
+    }
+
+    // Unsupported rain unit ("in") with values only in hours 24-47
+    const lateRain = buildEcmwfIfsPayload({
+      hours: 48,
+      precipAtHour: () => 0.5,
+      rainAtHour: (i) => (i >= 24 ? 1.0 : null),
+    });
+    (lateRain.hourly_units as Record<string, string>).rain = 'in';
+    const lateRes = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(lateRain)) });
+    assert.equal(lateRes.envelope.rainSummary?.unit, 'in');
+    assert.equal(lateRes.envelope.rainSummary?.totalMmOrNull, null);
+    assert.equal(lateRes.envelope.rain48hSummary?.unit, 'in');
+    assert.equal(lateRes.envelope.rain48hSummary?.totalMmOrNull, null);
+    assert.equal(lateRes.projectionEligible, false);
+    assert.ok(lateRes.blockedReasons.includes('INVALID_RAIN_UNIT:in'));
+
+    const lateProj = projectEnvelopeToWeatherSnapshot({
+      envelope: lateRes.envelope,
+      snapshotId: 'wx-f21-late-rain',
+      evaluatedAtUtc: T_EVAL_UTC,
+    });
+    assert.equal(lateProj.ok, false);
+    if (!lateProj.ok) {
+      assert.ok(lateProj.reasons.includes('INVALID_RAIN_48H_UNIT:in'));
+    }
+  });
+
+  it('11. does not create a false failure when optional rain variable is absent or all-null with undefined unit', () => {
+    const noRain = buildEcmwfIfsPayload({ hours: 48, precipAtHour: () => 0.25 });
+    delete (noRain.hourly as Record<string, unknown>).rain;
+    delete (noRain.hourly_units as Record<string, string>).rain;
+    const noRainRes = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(noRain)) });
+    assert.equal(noRainRes.envelope.rainSummary, null);
+    assert.equal(noRainRes.envelope.rain48hSummary, null);
+    assert.equal(noRainRes.projectionEligible, true);
+    assert.equal(noRainRes.envelope.precipitationSummary?.totalMmOrNull, 6);
+
+    const noRainProj = projectEnvelopeToWeatherSnapshot({
+      envelope: noRainRes.envelope,
+      snapshotId: 'wx-f21-no-rain',
+      evaluatedAtUtc: T_EVAL_UTC,
+    });
+    assert.equal(noRainProj.ok, true);
+    if (noRainProj.ok) {
+      assert.equal(noRainProj.snapshot.forecastRainfall[0].totalMm, 6);
+    }
+
+    const allNullRain = buildEcmwfIfsPayload({ hours: 48, rainAtHour: () => null });
+    (allNullRain.hourly_units as Record<string, string>).rain = 'undefined';
+    const allNullRes = parseDefaultEcmwf({
+      rawResponseBytes: utf8Bytes(JSON.stringify(allNullRain)),
+    });
+    assert.equal(allNullRes.envelope.rainSummary?.nonNullCount, 0);
+    assert.equal(allNullRes.envelope.rainSummary?.totalMmOrNull, null);
+    assert.equal(allNullRes.projectionEligible, true);
+  });
+
+  it('7, 8 & 9. requires explicit mm for hourly provider ET0 without blocking valid advisory projection', () => {
+    // 7. Explicit mm remains valid
+    const validEto = buildEcmwfIfsPayload({ hours: 48, includeDaily: false });
+    const validRes = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(validEto)) });
+    assert.equal(validRes.envelope.providerEtoMmDay?.unit, 'mm');
+    assert.equal(validRes.envelope.providerEtoMmDay?.valueMmDay, 3.6);
+    assert.equal(validRes.projectionEligible, true);
+
+    // 8. Missing hourly ET0 unit => unavailable/null summary, advisory NOT blocked
+    const missingEto = buildEcmwfIfsPayload({ hours: 48, includeDaily: false });
+    delete (missingEto.hourly_units as Record<string, string>).et0_fao_evapotranspiration;
+    const missRes = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(missingEto)) });
+    assert.equal(missRes.envelope.providerEtoMmDay?.unit, 'missing');
+    assert.equal(missRes.envelope.providerEtoMmDay?.valueMmDay, null);
+    assert.equal(missRes.projectionEligible, true);
+    const missProj = projectEnvelopeToWeatherSnapshot({
+      envelope: missRes.envelope,
+      snapshotId: 'wx-f21-missing-eto-unit',
+      evaluatedAtUtc: T_EVAL_UTC,
+    });
+    assert.equal(missProj.ok, true);
+    if (missProj.ok) {
+      assert.equal(missProj.snapshot.etoMethod, 'NONE');
+    }
+
+    // 9. Unsupported hourly ET0 unit => unavailable/null summary, advisory NOT blocked
+    const badEto = buildEcmwfIfsPayload({ hours: 48, includeDaily: false });
+    (badEto.hourly_units as Record<string, string>).et0_fao_evapotranspiration = 'in';
+    const badRes = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(badEto)) });
+    assert.equal(badRes.envelope.providerEtoMmDay?.unit, 'in');
+    assert.equal(badRes.envelope.providerEtoMmDay?.valueMmDay, null);
+    assert.equal(badRes.projectionEligible, true);
+  });
+
+  it('10. projector rejects forged envelope with numeric totalMmOrNull but missing/invalid unit', () => {
+    const valid = parseDefaultEcmwf().envelope;
+    const forgedPrecip = {
+      ...valid,
+      precipitationSummary: {
+        ...valid.precipitationSummary!,
+        unit: 'in',
+        totalMmOrNull: 12,
+      },
+    };
+    const forged = { ...forgedPrecip, envelopeHash: computeEnvelopeHash(forgedPrecip) };
+    const rej = projectEnvelopeToWeatherSnapshot({
+      envelope: forged,
+      snapshotId: 'wx-f21-forged-unit',
+      evaluatedAtUtc: T_EVAL_UTC,
+    });
+    assert.equal(rej.ok, false);
+    if (!rej.ok) {
+      assert.ok(rej.reasons.includes('INVALID_PRECIPITATION_UNIT:in'));
+    }
+  });
+});
+
+

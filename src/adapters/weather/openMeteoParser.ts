@@ -683,6 +683,7 @@ function summarizePrecipitationWindow(params: {
   unit: string | undefined;
   targetSlots: number;
   expectedStepMs: number;
+  fieldLabel?: 'PRECIP' | 'RAIN';
 }): { summary: PrecipitationSeriesSummary | null; invalidReason: string | null } {
   if (params.series === null || params.timesUtc.length === 0) {
     return { summary: null, invalidReason: null };
@@ -693,7 +694,13 @@ function summarizePrecipitationWindow(params: {
     return { summary: null, invalidReason: null };
   }
 
-  const unitValid = params.unit === undefined || params.unit === 'mm';
+  const label = params.fieldLabel ?? 'PRECIP';
+  const rawUnit = params.unit;
+  const resolvedUnit =
+    typeof rawUnit === 'string' && rawUnit.trim().length > 0 ? rawUnit : null;
+  const unitMissing = resolvedUnit === null;
+  // F-21: Require explicit 'mm' unit evidence; never default missing units to 'mm'.
+  const unitValid = resolvedUnit === 'mm';
   const contiguous = hasWindowContiguity(params.timesUtc, params.targetSlots, params.expectedStepMs);
   let nonNullCount = 0;
   let sum = 0;
@@ -715,7 +722,7 @@ function summarizePrecipitationWindow(params: {
     sum += v;
   }
 
-  // Strictly preserve null when window is incomplete, non-contiguous, wrong unit, negative, or malformed.
+  // Strictly preserve null when window is incomplete, non-contiguous, missing/wrong unit, negative, or malformed.
   const isComplete =
     sliceLen === params.targetSlots &&
     values.length >= params.targetSlots &&
@@ -724,8 +731,10 @@ function summarizePrecipitationWindow(params: {
     isComplete && contiguous && unitValid && !hasNegativeValue && !hasMalformedInWindow;
 
   let invalidReason: string | null = null;
-  if (!unitValid) {
-    invalidReason = `INVALID_PRECIP_UNIT:${params.unit}`;
+  if (unitMissing) {
+    invalidReason = `MISSING_${label}_UNIT`;
+  } else if (!unitValid) {
+    invalidReason = `INVALID_${label}_UNIT:${resolvedUnit}`;
   } else if (hasNegativeValue) {
     invalidReason = 'NEGATIVE_PRECIPITATION_VALUE';
   } else if (hasMalformedInWindow) {
@@ -739,7 +748,7 @@ function summarizePrecipitationWindow(params: {
 
   return {
     summary: {
-      unit: params.unit ?? 'mm',
+      unit: resolvedUnit ?? 'missing',
       totalMmOrNull: validTotal ? roundNumber(sum, 3) : null,
       windowFromUtc,
       windowToUtc,
@@ -973,7 +982,12 @@ function buildProviderEtoSummary(params: {
   if (hourlyEto && hourlyEto.values.length > 0) {
     const sliceEnd = Math.min(params.targetSlots, hourlyEto.values.length);
     const hourlyUnit = params.hourlyUnits.et0_fao_evapotranspiration;
-    const unitOk = hourlyUnit === undefined || hourlyUnit === 'mm';
+    const resolvedUnit =
+      typeof hourlyUnit === 'string' && hourlyUnit.trim().length > 0
+        ? hourlyUnit
+        : null;
+    // F-21: Require explicit 'mm' unit evidence; never assume missing hourly ET0 unit is 'mm'.
+    const unitOk = resolvedUnit === 'mm';
     const contiguous = hasWindowContiguity(
       params.hourlyTimesUtc,
       params.targetSlots,
@@ -1005,7 +1019,7 @@ function buildProviderEtoSummary(params: {
     return {
       valueMmDay: isComplete ? roundNumber(sum, 3) : null,
       methodLabel: 'FAO-56 Penman-Monteith (provider-computed audit only)',
-      unit: hourlyUnit ?? 'mm',
+      unit: resolvedUnit ?? 'missing',
       sourceWindowFromUtc: params.hourlyTimesUtc[0] ?? null,
       sourceWindowToUtc: params.hourlyTimesUtc[sliceEnd - 1] ?? null,
       nonNullCount,
@@ -1514,6 +1528,7 @@ export function parseOpenMeteoForecastToEnvelope(
     unit: hourlyUnits.precipitation,
     targetSlots,
     expectedStepMs,
+    fieldLabel: 'PRECIP',
   });
   const precipitationSummary = precipRes.summary;
   if (precipRes.invalidReason) {
@@ -1526,8 +1541,18 @@ export function parseOpenMeteoForecastToEnvelope(
     unit: hourlyUnits.rain,
     targetSlots,
     expectedStepMs,
+    fieldLabel: 'RAIN',
   });
   const rainSummary = rainRes.summary;
+  // Block only when rain values are actually present with missing/invalid units.
+  if (
+    rainSummary !== null &&
+    rainSummary.nonNullCount > 0 &&
+    (rainRes.invalidReason === 'MISSING_RAIN_UNIT' ||
+      (rainRes.invalidReason !== null && rainRes.invalidReason.startsWith('INVALID_RAIN_UNIT:')))
+  ) {
+    blockedReasons.push(rainRes.invalidReason);
+  }
 
   // F-13: Deterministic hash-bound 48h precipitation & rain summaries.
   const precip48hRes = summarizePrecipitationWindow({
@@ -1536,6 +1561,7 @@ export function parseOpenMeteoForecastToEnvelope(
     unit: hourlyUnits.precipitation,
     targetSlots: slots48h,
     expectedStepMs,
+    fieldLabel: 'PRECIP',
   });
   const precipitation48hSummary =
     hourlyTimesUtc.length >= slots48h ? precip48hRes.summary : null;
@@ -1546,9 +1572,20 @@ export function parseOpenMeteoForecastToEnvelope(
     unit: hourlyUnits.rain,
     targetSlots: slots48h,
     expectedStepMs,
+    fieldLabel: 'RAIN',
   });
   const rain48hSummary =
     hourlyTimesUtc.length >= slots48h ? rain48hRes.summary : null;
+  if (
+    rain48hSummary !== null &&
+    rain48hSummary.nonNullCount > 0 &&
+    (rain48hRes.invalidReason === 'MISSING_RAIN_UNIT' ||
+      (rain48hRes.invalidReason !== null && rain48hRes.invalidReason.startsWith('INVALID_RAIN_UNIT:')))
+  ) {
+    if (!blockedReasons.includes(rain48hRes.invalidReason)) {
+      blockedReasons.push(rain48hRes.invalidReason);
+    }
+  }
 
   let precipitationProbability: PrecipitationProbabilitySummary | null = null;
   const popSeries = hourlySeriesMap.get('precipitation_probability');

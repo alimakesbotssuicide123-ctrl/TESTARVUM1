@@ -143,6 +143,31 @@ export function projectEnvelopeToWeatherSnapshot(
     reasons.push('REAL_ORIGIN_CANNOT_USE_SIMULATED_PRESET_RAINFALL');
   }
 
+  // F-21: Fail closed if rainfall summaries carry missing or non-'mm' units.
+  if (envelope.precipitationSummary !== null && envelope.precipitationSummary.unit !== 'mm') {
+    reasons.push(`INVALID_PRECIPITATION_UNIT:${envelope.precipitationSummary.unit}`);
+  }
+  if (
+    envelope.precipitation48hSummary !== null &&
+    envelope.precipitation48hSummary.unit !== 'mm'
+  ) {
+    reasons.push(`INVALID_PRECIPITATION_48H_UNIT:${envelope.precipitation48hSummary.unit}`);
+  }
+  if (
+    envelope.rainSummary !== null &&
+    envelope.rainSummary.nonNullCount > 0 &&
+    envelope.rainSummary.unit !== 'mm'
+  ) {
+    reasons.push(`INVALID_RAIN_UNIT:${envelope.rainSummary.unit}`);
+  }
+  if (
+    envelope.rain48hSummary !== null &&
+    envelope.rain48hSummary.nonNullCount > 0 &&
+    envelope.rain48hSummary.unit !== 'mm'
+  ) {
+    reasons.push(`INVALID_RAIN_48H_UNIT:${envelope.rain48hSummary.unit}`);
+  }
+
   let actualSpanHours: number | null = null;
   if (envelope.validFromUtc === null || envelope.validToUtc === null) {
     reasons.push('ENVELOPE_MISSING_VALID_WINDOW');
