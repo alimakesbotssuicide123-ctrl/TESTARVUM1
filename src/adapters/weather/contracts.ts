@@ -35,6 +35,16 @@ export const PROJECTOR_VERSION = '1.0.0-weather-v1' as const;
 export const HASH_AUTHENTICITY_DISCLAIMER =
   'SHA-256 hashes verify byte and canonical-structure integrity after receipt; they do NOT prove provider authenticity or origin non-repudiation.' as const;
 
+/** Canonical blended multi-model IDs that can NEVER be advisory-eligible. */
+export const BLENDED_MODEL_IDS: ReadonlySet<string> = new Set(['best_match']);
+
+/** Canonical model IDs restricted strictly to RESEARCH_ONLY (never ADVISORY_CANDIDATE). */
+export const RESEARCH_ONLY_MODEL_IDS: ReadonlySet<string> = new Set([
+  'best_match',
+  'icon_global',
+  'icon_seamless',
+]);
+
 // --- Shared Companion Enums ---
 
 export const EnvelopePurposeSchema = z.enum([
@@ -344,17 +354,21 @@ export const FallbackLineageSchema = z
           message: 'Fallback lineage requires reasonCode when isFallback=true.',
         });
       }
-    } else if (
-      fb.primaryRequestedModelId !== null ||
-      fb.primaryEnvelopeId !== null ||
-      fb.primaryEnvelopeHash !== null ||
-      fb.reasonCode !== null
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['isFallback'],
-        message: 'Non-fallback lineage must keep primary model/envelope/reason fields null.',
-      });
+    } else {
+      if (
+        fb.primaryRequestedModelId !== null ||
+        fb.primaryEnvelopeId !== null ||
+        fb.primaryEnvelopeHash !== null ||
+        fb.reasonCode !== null ||
+        fb.detail !== null
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['isFallback'],
+          message:
+            'Non-fallback lineage must keep primary model, envelope, reason, and detail fields null.',
+        });
+      }
     }
   });
 export type FallbackLineage = z.infer<typeof FallbackLineageSchema>;
@@ -388,7 +402,78 @@ export const ObservedFreshnessMetricsSchema = z
     readingMaxAgeSeconds: z.number().finite().min(0).nullable(),
     flags: z.array(FreshnessFlagSchema),
   })
-  .strict();
+  .strict()
+  .superRefine((m, ctx) => {
+    const seenFlags = new Set<string>();
+    m.flags.forEach((flag, idx) => {
+      if (seenFlags.has(flag)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['flags', idx],
+          message: `Duplicate freshness flag "${flag}" is not allowed.`,
+        });
+      }
+      seenFlags.add(flag);
+    });
+
+    if (m.targetWindowStartUtc !== null && m.targetWindowEndUtc !== null) {
+      const startMs = parseStrictUtcMs(m.targetWindowStartUtc);
+      const endMs = parseStrictUtcMs(m.targetWindowEndUtc);
+      if (startMs !== null && endMs !== null && endMs < startMs) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['targetWindowEndUtc'],
+          message: 'targetWindowEndUtc must be >= targetWindowStartUtc.',
+        });
+      }
+    }
+
+    if (m.state === 'FRESH') {
+      if (m.maxRunAgeSeconds === null || m.maxCacheAgeSeconds === null) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['state'],
+          message: 'FRESH state requires non-null maxRunAgeSeconds and maxCacheAgeSeconds.',
+        });
+      }
+      if (m.modelRunAgeSeconds === null || m.cacheFetchAgeSeconds === null) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['state'],
+          message: 'FRESH state requires non-null modelRunAgeSeconds and cacheFetchAgeSeconds.',
+        });
+      }
+      if (
+        m.modelRunAgeSeconds !== null &&
+        m.maxRunAgeSeconds !== null &&
+        m.modelRunAgeSeconds > m.maxRunAgeSeconds
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['modelRunAgeSeconds'],
+          message: 'FRESH state cannot have modelRunAgeSeconds > maxRunAgeSeconds.',
+        });
+      }
+      if (
+        m.cacheFetchAgeSeconds !== null &&
+        m.maxCacheAgeSeconds !== null &&
+        m.cacheFetchAgeSeconds > m.maxCacheAgeSeconds
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['cacheFetchAgeSeconds'],
+          message: 'FRESH state cannot have cacheFetchAgeSeconds > maxCacheAgeSeconds.',
+        });
+      }
+      if (m.forecastCoverageState !== 'COVERAGE_FULL') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['forecastCoverageState'],
+          message: 'FRESH state requires forecastCoverageState === COVERAGE_FULL.',
+        });
+      }
+    }
+  });
 export type ObservedFreshnessMetrics = z.infer<typeof ObservedFreshnessMetricsSchema>;
 
 // --- Main Companion Entity: WeatherIngestionEnvelope ---
@@ -436,6 +521,12 @@ export interface WeatherIngestionEnvelope {
   coreSummary: CoreMeteorologicalSummary | null;
   precipitationSummary: PrecipitationSeriesSummary | null;
   rainSummary: PrecipitationSeriesSummary | null;
+  /** Deterministic hash-bound 48h precipitation total for FORECAST_NEXT_48H projection & replay. */
+  precipitation48hSummary: PrecipitationSeriesSummary | null;
+  /** Deterministic hash-bound 48h rain total (kept distinct from precipitation). */
+  rain48hSummary: PrecipitationSeriesSummary | null;
+  /** Count of malformed non-numeric, non-null provider values encountered during parsing. */
+  malformedValueCount: number;
   precipitationProbability: PrecipitationProbabilitySummary | null;
   providerEtoMmDay: ProviderEtoSummary | null;
   /** Strictly NWP-modelled outputs; NEVER mapped to SensorReading. */
@@ -492,6 +583,9 @@ export const WeatherIngestionEnvelopeBaseSchema = z
     coreSummary: CoreMeteorologicalSummarySchema.nullable(),
     precipitationSummary: PrecipitationSeriesSummarySchema.nullable(),
     rainSummary: PrecipitationSeriesSummarySchema.nullable(),
+    precipitation48hSummary: PrecipitationSeriesSummarySchema.nullable(),
+    rain48hSummary: PrecipitationSeriesSummarySchema.nullable(),
+    malformedValueCount: z.number().int().min(0),
     precipitationProbability: PrecipitationProbabilitySummarySchema.nullable(),
     providerEtoMmDay: ProviderEtoSummarySchema.nullable(),
     modelledSoilMoistureLayers: z.array(ModelledSoilMoistureLayerSchema),
@@ -528,6 +622,57 @@ export function validateEnvelopeCrossFieldRules(
       message: `envelopePurpose=${env.envelopePurpose} cannot link to an advisory weatherSnapshotId.`,
     });
   }
+
+  // Canonical blended & research-only model restrictions (F-01, F-09).
+  if (
+    BLENDED_MODEL_IDS.has(env.requestedModelId) ||
+    (env.actualModelId !== null && BLENDED_MODEL_IDS.has(env.actualModelId))
+  ) {
+    if (env.envelopePurpose === 'ADVISORY_CANDIDATE') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['envelopePurpose'],
+        message: `Blended model "${env.requestedModelId}" cannot carry envelopePurpose=ADVISORY_CANDIDATE.`,
+      });
+    }
+    if (env.isMultiModelBlended !== true) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['isMultiModelBlended'],
+        message: `Blended model "${env.requestedModelId}" requires isMultiModelBlended === true.`,
+      });
+    }
+    if (env.actualModelId !== null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['actualModelId'],
+        message: `Blended model "${env.requestedModelId}" requires actualModelId === null.`,
+      });
+    }
+    if (
+      env.envelopePurpose !== 'FAILED_ATTEMPT' &&
+      env.modelAttributionBasis !== 'BLENDED_UNATTRIBUTED'
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['modelAttributionBasis'],
+        message: `Blended model "${env.requestedModelId}" requires modelAttributionBasis=BLENDED_UNATTRIBUTED.`,
+      });
+    }
+  }
+  if (
+    RESEARCH_ONLY_MODEL_IDS.has(env.requestedModelId) ||
+    (env.actualModelId !== null && RESEARCH_ONLY_MODEL_IDS.has(env.actualModelId))
+  ) {
+    if (env.envelopePurpose === 'ADVISORY_CANDIDATE') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['envelopePurpose'],
+        message: `Research-only model "${env.requestedModelId}" cannot carry envelopePurpose=ADVISORY_CANDIDATE.`,
+      });
+    }
+  }
+
   if (env.isMultiModelBlended === true) {
     if (env.actualModelId !== null) {
       ctx.addIssue({
@@ -567,6 +712,57 @@ export function validateEnvelopeCrossFieldRules(
       path: ['actualModelId'],
       message: `modelAttributionBasis=${env.modelAttributionBasis} requires a non-null actualModelId.`,
     });
+  }
+
+  // metaAvailabilityState coherence (F-09).
+  if (env.metaAvailabilityState === 'FETCHED_AND_MATCHED') {
+    if (env.rawMetaResponseHash === null || env.rawMetaResponseByteLength === null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['rawMetaResponseHash'],
+        message:
+          'metaAvailabilityState=FETCHED_AND_MATCHED requires non-null rawMetaResponseHash and rawMetaResponseByteLength.',
+      });
+    }
+    if (env.modelInitializationTimeUtc === null || env.modelAvailabilityTimeUtc === null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['modelInitializationTimeUtc'],
+        message:
+          'metaAvailabilityState=FETCHED_AND_MATCHED requires non-null modelInitializationTimeUtc and modelAvailabilityTimeUtc.',
+      });
+    }
+    if (env.metaEndpoint === null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['metaEndpoint'],
+        message: 'metaAvailabilityState=FETCHED_AND_MATCHED requires a non-null metaEndpoint.',
+      });
+    }
+  }
+
+  // Timestamp ordering invariants (F-09).
+  if (env.modelInitializationTimeUtc !== null && env.modelAvailabilityTimeUtc !== null) {
+    const initMs = parseStrictUtcMs(env.modelInitializationTimeUtc);
+    const availMs = parseStrictUtcMs(env.modelAvailabilityTimeUtc);
+    if (initMs !== null && availMs !== null && availMs < initMs) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['modelAvailabilityTimeUtc'],
+        message: 'modelAvailabilityTimeUtc must be >= modelInitializationTimeUtc.',
+      });
+    }
+  }
+  if (env.modelInitializationTimeUtc !== null) {
+    const initMs = parseStrictUtcMs(env.modelInitializationTimeUtc);
+    const fetchMs = parseStrictUtcMs(env.retrievalTimeUtc);
+    if (initMs !== null && fetchMs !== null && fetchMs < initMs) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['retrievalTimeUtc'],
+        message: 'retrievalTimeUtc must be >= modelInitializationTimeUtc.',
+      });
+    }
   }
   if (env.validFromUtc !== null && env.validToUtc !== null) {
     const fromMs = parseStrictUtcMs(env.validFromUtc);
@@ -710,6 +906,22 @@ export function validateTraceCrossFieldRules(
       });
     }
   }
+
+  // Reject duplicate unresolvedPolicies entries (F-15).
+  const seenPolicies = new Set<string>();
+  trace.unresolvedPolicies.forEach((policy, i) => {
+    if (seenPolicies.has(policy)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['unresolvedPolicies', i],
+        message: `Duplicate unresolvedPolicies entry "${policy}" is not allowed.`,
+      });
+    }
+    seenPolicies.add(policy);
+  });
+
+  // Reject invalid bucket placement and duplicate window entries (F-09).
+  const seenObservedKeys = new Set<string>();
   trace.observedRainfallSources.forEach((win, i) => {
     if (!OBSERVED_WINDOWS.has(win.window)) {
       ctx.addIssue({
@@ -718,7 +930,21 @@ export function validateTraceCrossFieldRules(
         message: `Window ${win.window} is not valid in observedRainfallSources.`,
       });
     }
+    const key =
+      win.window === 'HISTORICAL_DAILY'
+        ? `${win.window}\0${win.fromUtc}\0${win.toUtc}`
+        : win.window;
+    if (seenObservedKeys.has(key)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['observedRainfallSources', i],
+        message: `Duplicate observedRainfallSources entry for window "${win.window}".`,
+      });
+    }
+    seenObservedKeys.add(key);
   });
+
+  const seenForecastWindows = new Set<string>();
   trace.forecastRainfallSources.forEach((win, i) => {
     if (!FORECAST_WINDOWS.has(win.window)) {
       ctx.addIssue({
@@ -727,6 +953,14 @@ export function validateTraceCrossFieldRules(
         message: `Window ${win.window} is not valid in forecastRainfallSources.`,
       });
     }
+    if (seenForecastWindows.has(win.window)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['forecastRainfallSources', i],
+        message: `Duplicate forecastRainfallSources entry for window "${win.window}".`,
+      });
+    }
+    seenForecastWindows.add(win.window);
   });
 }
 
@@ -773,6 +1007,7 @@ function computeDeltaSeconds(params: {
  * - Never invents thresholds (maxRunAgeSeconds / maxCacheAgeSeconds default to null).
  * - Never clamps negative clock skew to 0 (sets null + INVALID_FUTURE_TIMESTAMP).
  * - Keeps freshness state UNKNOWN while any required threshold is unset.
+ * - Rejects reversed coverage/target windows without claiming COVERAGE_FULL.
  */
 export function computeForecastFreshnessMetrics(params: {
   evaluatedAtUtc: string;
@@ -812,6 +1047,7 @@ export function computeForecastFreshnessMetrics(params: {
   });
 
   let forecastCoverageState: ForecastCoverageState = 'COVERAGE_UNKNOWN';
+  let windowOrderInvalid = false;
   if (params.coreCoverageStartUtc === null || params.coreCoverageEndUtc === null) {
     flags.push('CORE_COVERAGE_MISSING');
   } else if (params.targetWindowStartUtc === null || params.targetWindowEndUtc === null) {
@@ -823,6 +1059,10 @@ export function computeForecastFreshnessMetrics(params: {
     const tgtEnd = parseStrictUtcMs(params.targetWindowEndUtc);
     if (covStart === null || covEnd === null || tgtStart === null || tgtEnd === null) {
       flags.push('CORE_COVERAGE_MISSING');
+    } else if (covEnd < covStart || tgtEnd < tgtStart) {
+      windowOrderInvalid = true;
+      forecastCoverageState = 'COVERAGE_UNKNOWN';
+      flags.push('INVALID_FUTURE_TIMESTAMP');
     } else if (covEnd < tgtStart) {
       forecastCoverageState = 'COVERAGE_EXPIRED';
     } else if (covStart <= tgtStart && covEnd >= tgtEnd) {
@@ -842,7 +1082,7 @@ export function computeForecastFreshnessMetrics(params: {
     flags.push('READING_FRESHNESS_MAX_AGE_UNSET');
   }
 
-  const anySkew = runAge.skewed || pubLag.skewed || cacheAge.skewed;
+  const anySkew = runAge.skewed || pubLag.skewed || cacheAge.skewed || windowOrderInvalid;
   let state: 'FRESH' | 'STALE' | 'UNKNOWN' = 'UNKNOWN';
 
   if (anySkew || maxRun === null || maxCache === null) {

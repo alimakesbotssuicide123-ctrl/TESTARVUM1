@@ -9,6 +9,10 @@
  * - Rejects RESEARCH_ONLY, FAILED_ATTEMPT, best_match, icon_global,
  *   icon_seamless, uncorroborated, contradictory, or blended envelopes.
  * - Rejects REAL origin paired with SIMULATED_PRESET rainfall sourceMethod.
+ * - Derives actual horizonHours strictly from validated [validFromUtc, validToUtc]
+ *   span; rejects insufficient forecast/core coverage relative to requestedHorizonHours.
+ * - Never substitutes rainSummary for missing precipitationSummary.
+ * - Derives FORECAST_NEXT_48H deterministically from hash-bound precipitation48hSummary.
  * - Never substitutes Rs into Ra (raMJm2Day is strictly null).
  * - Never injects providerEtoMmDay into engine ET0 (etoMethod is strictly 'NONE').
  * - Never maps modelledSoilMoistureLayers to SensorReading or sensor fields.
@@ -20,6 +24,7 @@
 
 import {
   WeatherSnapshotSchema,
+  parseStrictUtcMs,
   type RainfallSourceMethod,
   type RainfallWindow,
   type WeatherSnapshot,
@@ -41,12 +46,6 @@ export interface ProjectEnvelopeInput {
   evaluatedAtUtc: string;
   freshnessPolicy?: FreshnessPolicyConfig;
   forecastRainfallSourceMethod?: RainfallSourceMethod;
-  /** Optional explicit 48h forecast precipitation total (mm or null). */
-  forecastNext48h?: {
-    fromUtc: string;
-    toUtc: string;
-    totalMm: number | null;
-  } | null;
   fromCache?: boolean;
   /** Optional caller target window override; defaults to envelope precipitation window. */
   targetWindowStartUtc?: string | null;
@@ -75,6 +74,35 @@ function formatGridRef(
 ): string | null {
   if (coords === null) return null;
   return `${actualModelId}@${coords.lat.toFixed(6)},${coords.lon.toFixed(6)}`;
+}
+
+function roundHours(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * Infers positive slot duration (hours) strictly from hash-bound envelope
+ * summaries when available (zero arbitrary assumptions).
+ * Returns null if no multi-slot summary carries valid timestamps.
+ */
+function inferSlotStepHours(envelope: WeatherIngestionEnvelope): number | null {
+  const candidates = [
+    envelope.precipitation48hSummary,
+    envelope.precipitationSummary,
+    envelope.rain48hSummary,
+    envelope.rainSummary,
+  ];
+  for (const s of candidates) {
+    if (!s || s.slotCount < 2 || !s.windowFromUtc || !s.windowToUtc) continue;
+    const fromMs = parseStrictUtcMs(s.windowFromUtc);
+    const toMs = parseStrictUtcMs(s.windowToUtc);
+    if (fromMs === null || toMs === null || toMs <= fromMs) continue;
+    const stepHours = (toMs - fromMs) / (3_600_000 * (s.slotCount - 1));
+    if (Number.isFinite(stepHours) && stepHours > 0) {
+      return roundHours(stepHours);
+    }
+  }
+  return null;
 }
 
 /**
@@ -115,8 +143,38 @@ export function projectEnvelopeToWeatherSnapshot(
     reasons.push('REAL_ORIGIN_CANNOT_USE_SIMULATED_PRESET_RAINFALL');
   }
 
+  let actualSpanHours: number | null = null;
   if (envelope.validFromUtc === null || envelope.validToUtc === null) {
     reasons.push('ENVELOPE_MISSING_VALID_WINDOW');
+  } else {
+    const validFromMs = parseStrictUtcMs(envelope.validFromUtc);
+    const validToMs = parseStrictUtcMs(envelope.validToUtc);
+    if (validFromMs === null || validToMs === null || validToMs < validFromMs) {
+      reasons.push('ENVELOPE_INVALID_VALID_WINDOW');
+    } else {
+      // F-04: Derive actual horizon strictly from validated [validFromUtc, validToUtc].
+      actualSpanHours = roundHours((validToMs - validFromMs) / 3_600_000);
+      const stepHours = inferSlotStepHours(envelope) ?? 0;
+      const slotInclusiveCoverageHours = roundHours(actualSpanHours + stepHours);
+      if (slotInclusiveCoverageHours < envelope.requestedHorizonHours) {
+        reasons.push(
+          `INSUFFICIENT_FORECAST_COVERAGE:actual=${slotInclusiveCoverageHours}h,span=${actualSpanHours}h,requested=${envelope.requestedHorizonHours}h`
+        );
+      }
+      if (envelope.coreCoverageStartUtc !== null && envelope.coreCoverageEndUtc !== null) {
+        const coreFromMs = parseStrictUtcMs(envelope.coreCoverageStartUtc);
+        const coreToMs = parseStrictUtcMs(envelope.coreCoverageEndUtc);
+        if (coreFromMs !== null && coreToMs !== null && coreToMs >= coreFromMs) {
+          const coreSpanHours = roundHours((coreToMs - coreFromMs) / 3_600_000);
+          const coreCoverageHours = roundHours(coreSpanHours + stepHours);
+          if (coreCoverageHours < envelope.requestedHorizonHours) {
+            reasons.push(
+              `INSUFFICIENT_CORE_COVERAGE:actual=${coreCoverageHours}h,requested=${envelope.requestedHorizonHours}h`
+            );
+          }
+        }
+      }
+    }
   }
 
   const expectedEnvelopeHash = computeEnvelopeHash(envelope);
@@ -161,29 +219,35 @@ export function projectEnvelopeToWeatherSnapshot(
   const actualModelId = envelope.actualModelId as string;
   const validFromUtc = envelope.validFromUtc as string;
   const validToUtc = envelope.validToUtc as string;
+  const horizonHours = actualSpanHours as number;
 
-  // Build forecastRainfall[] strictly preserving null vs 0; never mix with observedRainfall[].
+  // F-13: Strictly use precipitationSummary (NEVER silently substitute rainSummary).
   const forecastRainfall: RainfallWindow[] = [];
-  const primaryPrecip = envelope.precipitationSummary ?? envelope.rainSummary;
   if (
-    primaryPrecip !== null &&
-    primaryPrecip.windowFromUtc !== null &&
-    primaryPrecip.windowToUtc !== null
+    envelope.precipitationSummary !== null &&
+    envelope.precipitationSummary.windowFromUtc !== null &&
+    envelope.precipitationSummary.windowToUtc !== null
   ) {
     forecastRainfall.push({
       window: 'FORECAST_NEXT_24H',
-      fromUtc: primaryPrecip.windowFromUtc,
-      toUtc: primaryPrecip.windowToUtc,
-      totalMm: primaryPrecip.totalMmOrNull,
+      fromUtc: envelope.precipitationSummary.windowFromUtc,
+      toUtc: envelope.precipitationSummary.windowToUtc,
+      totalMm: envelope.precipitationSummary.totalMmOrNull,
       sourceMethod: rainfallSourceMethod,
     });
   }
-  if (input.forecastNext48h) {
+
+  // F-13: Derive FORECAST_NEXT_48H deterministically from hash-bound envelope.precipitation48hSummary.
+  if (
+    envelope.precipitation48hSummary !== null &&
+    envelope.precipitation48hSummary.windowFromUtc !== null &&
+    envelope.precipitation48hSummary.windowToUtc !== null
+  ) {
     forecastRainfall.push({
       window: 'FORECAST_NEXT_48H',
-      fromUtc: input.forecastNext48h.fromUtc,
-      toUtc: input.forecastNext48h.toUtc,
-      totalMm: input.forecastNext48h.totalMm,
+      fromUtc: envelope.precipitation48hSummary.windowFromUtc,
+      toUtc: envelope.precipitation48hSummary.windowToUtc,
+      totalMm: envelope.precipitation48hSummary.totalMmOrNull,
       sourceMethod: rainfallSourceMethod,
     });
   }
@@ -210,7 +274,8 @@ export function projectEnvelopeToWeatherSnapshot(
     issuedAtUtc: envelope.modelInitializationTimeUtc,
     validFromUtc,
     validToUtc,
-    horizonHours: envelope.requestedHorizonHours,
+    // Exact instant-to-instant validated span [validFromUtc, validToUtc] in hours (F-04).
+    horizonHours,
     observedRainfall: [],
     forecastRainfall,
     tempMeanC: envelope.coreSummary?.tempMeanC ?? null,

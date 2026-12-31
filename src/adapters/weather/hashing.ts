@@ -16,6 +16,7 @@
 import { canonicalizeJson, sha256Hex } from '../../contracts';
 import type {
   ModelledSoilMoistureLayer,
+  PrecipitationSeriesSummary,
   RecommendationEvaluationTrace,
   VariableAvailabilityEntry,
   WeatherIngestionEnvelope,
@@ -135,8 +136,27 @@ function compareUtf16(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function sortUniqueStrings(items: readonly string[]): string[] {
-  return Array.from(new Set(items)).sort(compareUtf16);
+/**
+ * Sorts strings deterministically WITHOUT silently deduplicating them.
+ * Duplicates are rejected explicitly by RecommendationEvaluationTraceSchema /
+ * ObservedFreshnessMetricsSchema (F-15).
+ */
+function sortStringsPreservingDuplicates(items: readonly string[]): string[] {
+  return [...items].sort(compareUtf16);
+}
+
+function clonePrecipSummary(
+  summary: PrecipitationSeriesSummary | null
+): Record<string, unknown> | null {
+  if (summary === null) return null;
+  return {
+    unit: summary.unit,
+    totalMmOrNull: summary.totalMmOrNull,
+    windowFromUtc: summary.windowFromUtc,
+    windowToUtc: summary.windowToUtc,
+    slotCount: summary.slotCount,
+    nonNullCount: summary.nonNullCount,
+  };
 }
 
 function sortVariableAvailability(
@@ -267,28 +287,11 @@ export function buildEnvelopeHashPreimage(
             windowFromUtc: input.coreSummary.windowFromUtc,
             windowToUtc: input.coreSummary.windowToUtc,
           },
-    precipitationSummary:
-      input.precipitationSummary === null
-        ? null
-        : {
-            unit: input.precipitationSummary.unit,
-            totalMmOrNull: input.precipitationSummary.totalMmOrNull,
-            windowFromUtc: input.precipitationSummary.windowFromUtc,
-            windowToUtc: input.precipitationSummary.windowToUtc,
-            slotCount: input.precipitationSummary.slotCount,
-            nonNullCount: input.precipitationSummary.nonNullCount,
-          },
-    rainSummary:
-      input.rainSummary === null
-        ? null
-        : {
-            unit: input.rainSummary.unit,
-            totalMmOrNull: input.rainSummary.totalMmOrNull,
-            windowFromUtc: input.rainSummary.windowFromUtc,
-            windowToUtc: input.rainSummary.windowToUtc,
-            slotCount: input.rainSummary.slotCount,
-            nonNullCount: input.rainSummary.nonNullCount,
-          },
+    precipitationSummary: clonePrecipSummary(input.precipitationSummary),
+    rainSummary: clonePrecipSummary(input.rainSummary),
+    precipitation48hSummary: clonePrecipSummary(input.precipitation48hSummary),
+    rain48hSummary: clonePrecipSummary(input.rain48hSummary),
+    malformedValueCount: input.malformedValueCount,
     precipitationProbability:
       input.precipitationProbability === null
         ? null
@@ -397,7 +400,7 @@ export function buildTraceHashPreimage(
             reasonCode: input.fallbackLineage.reasonCode,
             detail: input.fallbackLineage.detail,
           },
-    unresolvedPolicies: sortUniqueStrings(input.unresolvedPolicies),
+    unresolvedPolicies: sortStringsPreservingDuplicates(input.unresolvedPolicies),
     freshnessPolicyVersion: input.freshnessPolicyVersion,
     observedFreshnessMetrics: {
       state: input.observedFreshnessMetrics.state,
@@ -412,7 +415,7 @@ export function buildTraceHashPreimage(
       maxCacheAgeSeconds: input.observedFreshnessMetrics.maxCacheAgeSeconds,
       readingAgeSeconds: input.observedFreshnessMetrics.readingAgeSeconds,
       readingMaxAgeSeconds: input.observedFreshnessMetrics.readingMaxAgeSeconds,
-      flags: sortUniqueStrings(input.observedFreshnessMetrics.flags),
+      flags: sortStringsPreservingDuplicates(input.observedFreshnessMetrics.flags),
     },
     engineVersion: input.engineVersion,
     inputSnapshotHash: input.inputSnapshotHash,

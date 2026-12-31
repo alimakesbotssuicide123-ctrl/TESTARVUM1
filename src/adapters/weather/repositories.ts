@@ -6,10 +6,15 @@
  *
  * GUARANTEES:
  * - Explicit non-empty farmId tenant isolation on every method.
+ * - Farm-scoped recommendationId trace uniqueness (nested Map, zero cross-tenant collision).
  * - Defensive structuredClone on every read and write.
- * - Single-transition linkSnapshotId preserving envelopeHash immutability.
- * - Trace append verifies recommendation & envelope FK, tenant, and hash parity.
- * - Pure offline verifyRecommendationReplay checks Steps 1–6 end-to-end.
+ * - Strict pagination limit validation (non-negative finite integers only).
+ * - Single-transition linkSnapshotId & pre-linked append enforcing full
+ *   snapshot-to-envelope provenance parity while preserving envelopeHash immutability.
+ * - Explicit documentation & metadata for the in-memory direct-append query limitation
+ *   (frozen Phase 1B-1 ArvumRepositories.weather lacks historical listByFarm).
+ * - Pure offline verifyRecommendationReplay verifying Steps 1–6 with full
+ *   projector field parity and explicit 3-tier verification disclosure.
  */
 
 import {
@@ -17,10 +22,13 @@ import {
   type ArvumRepositories,
   type DataOrigin,
   type DecisionInputSnapshot,
+  type RainfallSourceMethod,
   type RecommendationRecord,
   type WeatherSnapshot,
 } from '../../contracts';
 import type {
+  FallbackLineage,
+  FreshnessPolicyConfig,
   RecommendationEvaluationTrace,
   WeatherIngestionEnvelope,
 } from './contracts';
@@ -43,7 +51,24 @@ export interface WeatherQueryCriteria {
   limit?: number;
 }
 
+/**
+ * Companion read-only historical query interface over WeatherSnapshot records.
+ *
+ * PERSISTENT-BACKEND CONTRACT (F-06):
+ * Production implementations MUST back this interface with an indexed,
+ * farm-scoped store supporting filtering by kind, origin, provider, model, and
+ * valid-time range across ALL historical snapshots (no single-latest truncation).
+ *
+ * The pure in-memory adapter below wraps frozen Phase 1B-1 ArvumRepositories
+ * without modifying it. Because ArvumRepositories.weather exposes only getById
+ * and getLatestForFarm, snapshots appended directly to baseRepos.weather prior
+ * to a newer append (without going through envelopes.append/linkSnapshotId)
+ * cannot be enumerated retroactively. This limitation is exposed explicitly via
+ * `historyCompleteness` and `historyCompletenessNote`.
+ */
 export interface WeatherQueryRepository {
+  readonly historyCompleteness: 'COMPLETE' | 'PARTIAL_DIRECT_APPEND_LIMITATION';
+  readonly historyCompletenessNote: string;
   listByFarm(
     farmId: string,
     criteria?: WeatherQueryCriteria
@@ -107,8 +132,79 @@ function assertTenantId(farmId: string, operation: string): void {
   }
 }
 
+/** Rejects negative, NaN, Infinity, or non-integer pagination limits (F-17). */
+function validateLimit(
+  limit: number | undefined,
+  operation: string
+): number | undefined {
+  if (limit === undefined) return undefined;
+  if (
+    typeof limit !== 'number' ||
+    !Number.isFinite(limit) ||
+    !Number.isInteger(limit) ||
+    limit < 0
+  ) {
+    throw new Error(
+      `${operation} received invalid limit (${String(limit)}): must be a non-negative finite integer.`
+    );
+  }
+  return limit;
+}
+
 function clone<T>(value: T): T {
   return structuredClone(value);
+}
+
+/**
+ * Verifies full provenance parity before linking an envelope to a WeatherSnapshot (F-05).
+ * Applied consistently on BOTH pre-linked `envelopes.append` and `envelopes.linkSnapshotId`.
+ */
+function assertEnvelopeSnapshotProvenanceMatch(
+  env: WeatherIngestionEnvelope,
+  snap: WeatherSnapshot,
+  operation: string
+): void {
+  if (env.envelopePurpose !== 'ADVISORY_CANDIDATE') {
+    throw new Error(
+      `${operation}: cannot link snapshot "${snap.id}" to envelope "${env.id}" with purpose=${env.envelopePurpose}.`
+    );
+  }
+  if (env.actualModelId === null || env.isMultiModelBlended !== false) {
+    throw new Error(
+      `${operation}: cannot link snapshot "${snap.id}" to envelope "${env.id}" without single attributed actualModelId.`
+    );
+  }
+  if (snap.farmId !== env.farmId) {
+    throw new Error(
+      `${operation}: tenant mismatch between envelope "${env.id}" (farm=${env.farmId}) and snapshot "${snap.id}" (farm=${snap.farmId}).`
+    );
+  }
+  if (snap.kind !== 'FORECAST') {
+    throw new Error(
+      `${operation}: snapshot "${snap.id}" must have kind=FORECAST (got ${snap.kind}).`
+    );
+  }
+  if (snap.origin !== env.origin) {
+    throw new Error(
+      `${operation}: origin mismatch between envelope "${env.id}" (${env.origin}) and snapshot "${snap.id}" (${snap.origin}).`
+    );
+  }
+  const expectedProvider = `${env.provider}:${env.actualModelId}`;
+  if (snap.provider !== expectedProvider) {
+    throw new Error(
+      `${operation}: provider mismatch between envelope "${env.id}" (expected=${expectedProvider}) and snapshot "${snap.id}" (got=${snap.provider}).`
+    );
+  }
+  if (snap.issuedAtUtc !== env.modelInitializationTimeUtc) {
+    throw new Error(
+      `${operation}: issuedAtUtc mismatch between envelope "${env.id}" (${String(env.modelInitializationTimeUtc)}) and snapshot "${snap.id}" (${String(snap.issuedAtUtc)}).`
+    );
+  }
+  if (snap.validFromUtc !== env.validFromUtc || snap.validToUtc !== env.validToUtc) {
+    throw new Error(
+      `${operation}: valid window mismatch between envelope "${env.id}" ([${String(env.validFromUtc)}, ${String(env.validToUtc)}]) and snapshot "${snap.id}" ([${snap.validFromUtc}, ${snap.validToUtc}]).`
+    );
+  }
 }
 
 /**
@@ -122,7 +218,20 @@ export function createInMemoryWeatherFoundationRepositories(
   const weatherIndexByFarm = new Map<string, WeatherSnapshot[]>();
   const envelopesById = new Map<string, WeatherIngestionEnvelope>();
   const tracesById = new Map<string, RecommendationEvaluationTrace>();
-  const traceIdByRecommendationId = new Map<string, string>();
+  // F-11: Farm-scoped nested map eliminates cross-tenant recommendationId collisions.
+  const traceIdsByFarmAndRec = new Map<string, Map<string, string>>();
+
+  const getFarmRecTraceId = (farmId: string, recommendationId: string): string | undefined =>
+    traceIdsByFarmAndRec.get(farmId)?.get(recommendationId);
+
+  const setFarmRecTraceId = (farmId: string, recommendationId: string, traceId: string): void => {
+    let farmMap = traceIdsByFarmAndRec.get(farmId);
+    if (!farmMap) {
+      farmMap = new Map<string, string>();
+      traceIdsByFarmAndRec.set(farmId, farmMap);
+    }
+    farmMap.set(recommendationId, traceId);
+  };
 
   const trackSnapshotForQuery = (snapshot: WeatherSnapshot): void => {
     const existingList = weatherIndexByFarm.get(snapshot.farmId) ?? [];
@@ -137,6 +246,8 @@ export function createInMemoryWeatherFoundationRepositories(
   ): Promise<WeatherSnapshot[]> => {
     const tracked = weatherIndexByFarm.get(farmId) ?? [];
     // Ensure latest snapshot appended directly to baseRepos.weather is visible too.
+    // Older unlinked direct appends cannot be enumerated because frozen Phase 1B-1
+    // ArvumRepositories.weather only exposes getById and getLatestForFarm (F-06).
     const latest = await baseRepos.weather.getLatestForFarm(farmId);
     if (latest !== null && !tracked.some((s) => s.id === latest.id)) {
       trackSnapshotForQuery(latest);
@@ -164,16 +275,18 @@ export function createInMemoryWeatherFoundationRepositories(
   };
 
   const weatherQuery: WeatherQueryRepository = {
+    historyCompleteness: 'PARTIAL_DIRECT_APPEND_LIMITATION',
+    historyCompletenessNote:
+      'In-memory adapter indexes snapshots linked through envelopes.append/linkSnapshotId plus only the single latest snapshot from frozen Phase 1B-1 baseRepos.weather.getLatestForFarm. Earlier direct appends to baseRepos.weather without envelope linking cannot be enumerated; persistent backends must implement full indexed farm-scoped historical querying.',
+
     async listByFarm(farmId, criteria) {
       assertTenantId(farmId, 'weatherQuery.listByFarm');
+      const limit = validateLimit(criteria?.limit, 'weatherQuery.listByFarm');
       const all = await resolveSnapshotsForFarm(farmId);
       const filtered = all
         .filter((s) => s.farmId === farmId && matchesCriteria(s, criteria))
         .sort((a, b) => (a.validToUtc < b.validToUtc ? 1 : a.validToUtc > b.validToUtc ? -1 : 0));
-      const limited =
-        criteria?.limit !== undefined && criteria.limit >= 0
-          ? filtered.slice(0, criteria.limit)
-          : filtered;
+      const limited = limit !== undefined ? filtered.slice(0, limit) : filtered;
       return limited.map(clone);
     },
 
@@ -204,6 +317,7 @@ export function createInMemoryWeatherFoundationRepositories(
 
     async listByFarm(farmId, options) {
       assertTenantId(farmId, 'envelopes.listByFarm');
+      const limit = validateLimit(options?.limit, 'envelopes.listByFarm');
       const items: WeatherIngestionEnvelope[] = [];
       for (const env of envelopesById.values()) {
         if (env.farmId !== farmId) continue;
@@ -228,10 +342,7 @@ export function createInMemoryWeatherFoundationRepositories(
           ? -1
           : 0
       );
-      const limited =
-        options?.limit !== undefined && options.limit >= 0
-          ? items.slice(0, options.limit)
-          : items;
+      const limited = limit !== undefined ? items.slice(0, limit) : items;
       return limited.map(clone);
     },
 
@@ -258,6 +369,7 @@ export function createInMemoryWeatherFoundationRepositories(
             `Envelope references missing or cross-tenant weatherSnapshotId "${check.data.weatherSnapshotId}".`
           );
         }
+        assertEnvelopeSnapshotProvenanceMatch(check.data, snap, 'envelopes.append');
         trackSnapshotForQuery(snap);
       }
       envelopesById.set(check.data.id, clone(check.data));
@@ -271,22 +383,14 @@ export function createInMemoryWeatherFoundationRepositories(
           `WeatherIngestionEnvelope "${envelopeId}" not found for farm "${farmId}".`
         );
       }
-      if (env.envelopePurpose !== 'ADVISORY_CANDIDATE') {
-        throw new Error(
-          `Cannot link snapshot to envelope "${envelopeId}" with purpose=${env.envelopePurpose}.`
-        );
-      }
-      if (env.actualModelId === null || env.isMultiModelBlended !== false) {
-        throw new Error(
-          `Cannot link snapshot to envelope "${envelopeId}" without single attributed actualModelId.`
-        );
-      }
       const snap = await baseRepos.weather.getById(farmId, weatherSnapshotId);
       if (!snap || snap.farmId !== farmId) {
         throw new Error(
           `WeatherSnapshot "${weatherSnapshotId}" not found for farm "${farmId}".`
         );
       }
+      assertEnvelopeSnapshotProvenanceMatch(env, snap, 'envelopes.linkSnapshotId');
+
       if (env.weatherSnapshotId !== null) {
         if (env.weatherSnapshotId === weatherSnapshotId) {
           return clone(env);
@@ -321,7 +425,7 @@ export function createInMemoryWeatherFoundationRepositories(
 
     async getByRecommendationId(farmId, recommendationId) {
       assertTenantId(farmId, 'traces.getByRecommendationId');
-      const traceId = traceIdByRecommendationId.get(recommendationId);
+      const traceId = getFarmRecTraceId(farmId, recommendationId);
       if (!traceId) return null;
       const found = tracesById.get(traceId);
       if (!found || found.farmId !== farmId) return null;
@@ -330,6 +434,7 @@ export function createInMemoryWeatherFoundationRepositories(
 
     async listByFarm(farmId, options) {
       assertTenantId(farmId, 'traces.listByFarm');
+      const limit = validateLimit(options?.limit, 'traces.listByFarm');
       const items: RecommendationEvaluationTrace[] = [];
       for (const t of tracesById.values()) {
         if (t.farmId === farmId) items.push(t);
@@ -341,10 +446,7 @@ export function createInMemoryWeatherFoundationRepositories(
           ? -1
           : 0
       );
-      const limited =
-        options?.limit !== undefined && options.limit >= 0
-          ? items.slice(0, options.limit)
-          : items;
+      const limited = limit !== undefined ? items.slice(0, limit) : items;
       return limited.map(clone);
     },
 
@@ -362,9 +464,9 @@ export function createInMemoryWeatherFoundationRepositories(
       if (tracesById.has(valid.id)) {
         throw new Error(`Duplicate RecommendationEvaluationTrace id: ${valid.id}`);
       }
-      if (traceIdByRecommendationId.has(valid.recommendationId)) {
+      if (getFarmRecTraceId(valid.farmId, valid.recommendationId) !== undefined) {
         throw new Error(
-          `Trace already exists for recommendationId "${valid.recommendationId}" (1:1 constraint).`
+          `Trace already exists for farm "${valid.farmId}" and recommendationId "${valid.recommendationId}" (1:1 constraint).`
         );
       }
 
@@ -416,7 +518,7 @@ export function createInMemoryWeatherFoundationRepositories(
       }
 
       tracesById.set(valid.id, clone(valid));
-      traceIdByRecommendationId.set(valid.recommendationId, valid.id);
+      setFarmRecTraceId(valid.farmId, valid.recommendationId, valid.id);
     },
   };
 
@@ -433,6 +535,10 @@ export interface ReplayVerificationInput {
   rawResponseBytes?: Uint8Array | null;
   rawMetaBytes?: Uint8Array | null;
   reprojectEvaluatedAtUtc?: string;
+  reprojectFreshnessPolicy?: FreshnessPolicyConfig;
+  reprojectForecastRainfallSourceMethod?: RainfallSourceMethod;
+  reprojectTargetWindowStartUtc?: string | null;
+  reprojectTargetWindowEndUtc?: string | null;
 }
 
 export interface ReplayVerificationResult {
@@ -444,6 +550,18 @@ export interface ReplayVerificationResult {
     step4RawByteHashes: boolean | 'SKIPPED';
     step5CrossEntityLinkage: boolean;
     step6ProjectorParity: boolean | 'SKIPPED';
+  };
+  /**
+   * Explicit verification tier disclosure (F-07):
+   * This verifier checks cryptographic integrity/linkage and deterministic
+   * projector reconstruction ONLY. Full deterministic engine re-execution
+   * requires bridge inputs (farm/field/reading/calibration) and is explicitly
+   * reported as NOT_EXECUTED_REQUIRES_BRIDGE_INPUTS.
+   */
+  verificationTiers: {
+    cryptographicLinkage: boolean;
+    projectorReconstruction: boolean | 'SKIPPED';
+    fullEngineReplay: 'NOT_EXECUTED_REQUIRES_BRIDGE_INPUTS';
   };
   failures: string[];
 }
@@ -467,9 +585,28 @@ function rainfallArraysEqual(
   return true;
 }
 
+function fallbackLineageEqual(
+  a: FallbackLineage | null,
+  b: FallbackLineage | null
+): boolean {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.isFallback === b.isFallback &&
+    a.primaryRequestedModelId === b.primaryRequestedModelId &&
+    a.primaryEnvelopeHash === b.primaryEnvelopeHash &&
+    a.reasonCode === b.reasonCode &&
+    a.detail === b.detail
+  );
+}
+
 /**
- * Verifies end-to-end tamper-evidence and replay parity across recommendation,
- * trace, envelope, raw HTTP response bytes, and projected WeatherSnapshot v1.
+ * Verifies end-to-end tamper-evidence, cross-entity provenance linkage, and
+ * full-field projector reconstruction parity across recommendation, trace,
+ * envelope, raw HTTP response bytes, and projected WeatherSnapshot v1.
+ *
+ * NOTE: Does NOT re-execute the deterministic recommendation engine itself;
+ * `verificationTiers.fullEngineReplay` reports NOT_EXECUTED_REQUIRES_BRIDGE_INPUTS.
  */
 export function verifyRecommendationReplay(
   input: ReplayVerificationInput
@@ -536,7 +673,7 @@ export function verifyRecommendationReplay(
     step4RawByteHashes = ok;
   }
 
-  // Step 5: Cross-entity linkage & tenant parity
+  // Step 5: Cross-entity linkage & provenance parity
   let step5CrossEntityLinkage = true;
   if (trace.farmId !== recommendation.farmId) {
     step5CrossEntityLinkage = false;
@@ -579,6 +716,10 @@ export function verifyRecommendationReplay(
       step5CrossEntityLinkage = false;
       failures.push('STEP5_TRACE_ATTRIBUTION_BASIS_MISMATCH');
     }
+    if (!fallbackLineageEqual(trace.fallbackLineage, envelope.fallbackLineage)) {
+      step5CrossEntityLinkage = false;
+      failures.push('STEP5_TRACE_FALLBACK_LINEAGE_MISMATCH');
+    }
     if (
       recommendation.weatherSnapshotId !== null &&
       envelope.weatherSnapshotId !== recommendation.weatherSnapshotId
@@ -596,9 +737,31 @@ export function verifyRecommendationReplay(
       step5CrossEntityLinkage = false;
       failures.push('STEP5_SNAPSHOT_ID_MISMATCH');
     }
+    if (envelope != null) {
+      if (weatherSnapshot.kind !== 'FORECAST') {
+        step5CrossEntityLinkage = false;
+        failures.push('STEP5_SNAPSHOT_KIND_MISMATCH');
+      }
+      if (weatherSnapshot.origin !== envelope.origin) {
+        step5CrossEntityLinkage = false;
+        failures.push('STEP5_SNAPSHOT_ORIGIN_MISMATCH');
+      }
+      const expectedProvider =
+        envelope.actualModelId !== null
+          ? `${envelope.provider}:${envelope.actualModelId}`
+          : null;
+      if (expectedProvider === null || weatherSnapshot.provider !== expectedProvider) {
+        step5CrossEntityLinkage = false;
+        failures.push('STEP5_SNAPSHOT_PROVIDER_MISMATCH');
+      }
+      if (envelope.weatherSnapshotId !== weatherSnapshot.id) {
+        step5CrossEntityLinkage = false;
+        failures.push('STEP5_ENVELOPE_WEATHER_SNAPSHOT_ID_MISMATCH');
+      }
+    }
   }
 
-  // Step 6: Deterministic projector re-execution parity (optional)
+  // Step 6: Deterministic full-field projector re-execution parity (F-07)
   let step6ProjectorParity: boolean | 'SKIPPED' = 'SKIPPED';
   if (envelope != null && weatherSnapshot != null) {
     const evalAt =
@@ -609,36 +772,123 @@ export function verifyRecommendationReplay(
       envelope,
       snapshotId: weatherSnapshot.id,
       evaluatedAtUtc: evalAt,
+      freshnessPolicy: input.reprojectFreshnessPolicy,
       forecastRainfallSourceMethod:
-        weatherSnapshot.forecastRainfall[0]?.sourceMethod ?? 'GRIDDED_MODEL',
+        input.reprojectForecastRainfallSourceMethod ??
+        weatherSnapshot.forecastRainfall[0]?.sourceMethod ??
+        'GRIDDED_MODEL',
       fromCache: weatherSnapshot.cacheMetadata.fromCache,
+      targetWindowStartUtc: input.reprojectTargetWindowStartUtc,
+      targetWindowEndUtc: input.reprojectTargetWindowEndUtc,
     });
     if (!replayProj.ok) {
       step6ProjectorParity = false;
       failures.push(`STEP6_REPROJECTION_REJECTED:${replayProj.reasons.join(',')}`);
     } else {
       const rp = replayProj.snapshot;
-      const parity =
-        rp.provider === weatherSnapshot.provider &&
-        rp.issuedAtUtc === weatherSnapshot.issuedAtUtc &&
-        rp.validFromUtc === weatherSnapshot.validFromUtc &&
-        rp.validToUtc === weatherSnapshot.validToUtc &&
-        rp.tempMeanC === weatherSnapshot.tempMeanC &&
-        rp.tempMinC === weatherSnapshot.tempMinC &&
-        rp.tempMaxC === weatherSnapshot.tempMaxC &&
-        rp.humidityPct === weatherSnapshot.humidityPct &&
-        rp.windSpeedKmh === weatherSnapshot.windSpeedKmh &&
-        rp.raMJm2Day === weatherSnapshot.raMJm2Day &&
-        rp.rsMJm2Day === weatherSnapshot.rsMJm2Day &&
-        rp.etoMethod === weatherSnapshot.etoMethod &&
-        rainfallArraysEqual(rp.observedRainfall, weatherSnapshot.observedRainfall) &&
-        rainfallArraysEqual(rp.forecastRainfall, weatherSnapshot.forecastRainfall);
-      step6ProjectorParity = parity;
-      if (!parity) {
-        failures.push('STEP6_PROJECTED_SNAPSHOT_PARITY_MISMATCH');
+      const step6Mismatches: string[] = [];
+      const cmp = (field: string, expected: unknown, actual: unknown): void => {
+        if (expected !== actual) step6Mismatches.push(field);
+      };
+
+      cmp('id', rp.id, weatherSnapshot.id);
+      cmp('farmId', rp.farmId, weatherSnapshot.farmId);
+      cmp('kind', rp.kind, weatherSnapshot.kind);
+      cmp('origin', rp.origin, weatherSnapshot.origin);
+      cmp('collectionMethod', rp.collectionMethod, weatherSnapshot.collectionMethod);
+      cmp('validationState', rp.validationState, weatherSnapshot.validationState);
+      cmp(
+        'sensorCalibration.applicability',
+        rp.sensorCalibration.applicability,
+        weatherSnapshot.sensorCalibration.applicability
+      );
+      cmp('provider', rp.provider, weatherSnapshot.provider);
+      cmp('stationOrGridRef', rp.stationOrGridRef, weatherSnapshot.stationOrGridRef);
+      cmp('issuedAtUtc', rp.issuedAtUtc, weatherSnapshot.issuedAtUtc);
+      cmp('validFromUtc', rp.validFromUtc, weatherSnapshot.validFromUtc);
+      cmp('validToUtc', rp.validToUtc, weatherSnapshot.validToUtc);
+      cmp('horizonHours', rp.horizonHours, weatherSnapshot.horizonHours);
+      cmp('tempMeanC', rp.tempMeanC, weatherSnapshot.tempMeanC);
+      cmp('tempMinC', rp.tempMinC, weatherSnapshot.tempMinC);
+      cmp('tempMaxC', rp.tempMaxC, weatherSnapshot.tempMaxC);
+      cmp('humidityPct', rp.humidityPct, weatherSnapshot.humidityPct);
+      cmp('windSpeedKmh', rp.windSpeedKmh, weatherSnapshot.windSpeedKmh);
+      cmp('raMJm2Day', rp.raMJm2Day, weatherSnapshot.raMJm2Day);
+      cmp('rsMJm2Day', rp.rsMJm2Day, weatherSnapshot.rsMJm2Day);
+      cmp('etoMethod', rp.etoMethod, weatherSnapshot.etoMethod);
+
+      // Freshness sub-object (all 6 fields)
+      cmp('freshness.state', rp.freshness.state, weatherSnapshot.freshness.state);
+      cmp(
+        'freshness.observedAtUtc',
+        rp.freshness.observedAtUtc,
+        weatherSnapshot.freshness.observedAtUtc
+      );
+      cmp(
+        'freshness.evaluatedAtUtc',
+        rp.freshness.evaluatedAtUtc,
+        weatherSnapshot.freshness.evaluatedAtUtc
+      );
+      cmp(
+        'freshness.ageSeconds',
+        rp.freshness.ageSeconds,
+        weatherSnapshot.freshness.ageSeconds
+      );
+      cmp(
+        'freshness.maxAgeSeconds',
+        rp.freshness.maxAgeSeconds,
+        weatherSnapshot.freshness.maxAgeSeconds
+      );
+      cmp(
+        'freshness.timezoneCertainty',
+        rp.freshness.timezoneCertainty,
+        weatherSnapshot.freshness.timezoneCertainty
+      );
+
+      // Cache metadata sub-object (all 4 fields)
+      cmp(
+        'cacheMetadata.fetchedAtUtc',
+        rp.cacheMetadata.fetchedAtUtc,
+        weatherSnapshot.cacheMetadata.fetchedAtUtc
+      );
+      cmp(
+        'cacheMetadata.expiresAtUtc',
+        rp.cacheMetadata.expiresAtUtc,
+        weatherSnapshot.cacheMetadata.expiresAtUtc
+      );
+      cmp(
+        'cacheMetadata.fromCache',
+        rp.cacheMetadata.fromCache,
+        weatherSnapshot.cacheMetadata.fromCache
+      );
+      cmp(
+        'cacheMetadata.providerRequestId',
+        rp.cacheMetadata.providerRequestId,
+        weatherSnapshot.cacheMetadata.providerRequestId
+      );
+
+      if (!rainfallArraysEqual(rp.observedRainfall, weatherSnapshot.observedRainfall)) {
+        step6Mismatches.push('observedRainfall');
+      }
+      if (!rainfallArraysEqual(rp.forecastRainfall, weatherSnapshot.forecastRainfall)) {
+        step6Mismatches.push('forecastRainfall');
+      }
+
+      step6ProjectorParity = step6Mismatches.length === 0;
+      if (step6Mismatches.length > 0) {
+        failures.push(
+          `STEP6_PROJECTED_SNAPSHOT_PARITY_MISMATCH:${step6Mismatches.join(',')}`
+        );
       }
     }
   }
+
+  const cryptographicLinkage =
+    step1InputSnapshotHash &&
+    step2TraceHash &&
+    step3EnvelopeHash !== false &&
+    step4RawByteHashes !== false &&
+    step5CrossEntityLinkage;
 
   return {
     ok: failures.length === 0,
@@ -649,6 +899,11 @@ export function verifyRecommendationReplay(
       step4RawByteHashes,
       step5CrossEntityLinkage,
       step6ProjectorParity,
+    },
+    verificationTiers: {
+      cryptographicLinkage,
+      projectorReconstruction: step6ProjectorParity,
+      fullEngineReplay: 'NOT_EXECUTED_REQUIRES_BRIDGE_INPUTS',
     },
     failures,
   };

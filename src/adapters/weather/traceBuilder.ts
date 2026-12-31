@@ -43,7 +43,8 @@ export interface BuildTraceInput {
 
 /**
  * Pure trace builder consuming read-only BridgeEvaluationOutput.
- * Enforces cross-entity tenant, FK, and rainfall-policy audit parity.
+ * Enforces cross-entity tenant, FK, advisory-eligibility, provenance, and
+ * rainfall-policy audit parity (F-14).
  */
 export function buildRecommendationEvaluationTrace(
   input: BuildTraceInput
@@ -72,15 +73,42 @@ export function buildRecommendationEvaluationTrace(
       `Trace weatherSnapshotId mismatch: record (${String(record.weatherSnapshotId)}) !== snapshot (${weatherSnapshot.id}).`
     );
   }
-  if (
-    envelope !== null &&
-    record.weatherSnapshotId !== null &&
-    envelope.weatherSnapshotId !== null &&
-    envelope.weatherSnapshotId !== record.weatherSnapshotId
-  ) {
-    throw new Error(
-      `Trace envelope linkage mismatch: envelope.weatherSnapshotId (${envelope.weatherSnapshotId}) !== record.weatherSnapshotId (${record.weatherSnapshotId}).`
-    );
+
+  // F-14: Strict advisory envelope linkage when recommendation references a weatherSnapshotId.
+  let hasVerifiedAdvisoryEnvelopeLink = false;
+  if (envelope !== null && record.weatherSnapshotId !== null) {
+    if (envelope.envelopePurpose !== 'ADVISORY_CANDIDATE') {
+      throw new Error(
+        `Trace envelope purpose invalid for advisory recommendation: envelopePurpose=${envelope.envelopePurpose}.`
+      );
+    }
+    if (envelope.weatherSnapshotId === null) {
+      throw new Error(
+        `Trace envelope linkage missing: envelope "${envelope.id}" has weatherSnapshotId=null, expected "${record.weatherSnapshotId}".`
+      );
+    }
+    if (envelope.weatherSnapshotId !== record.weatherSnapshotId) {
+      throw new Error(
+        `Trace envelope linkage mismatch: envelope.weatherSnapshotId (${envelope.weatherSnapshotId}) !== record.weatherSnapshotId (${record.weatherSnapshotId}).`
+      );
+    }
+    if (weatherSnapshot !== null) {
+      if (weatherSnapshot.origin !== envelope.origin) {
+        throw new Error(
+          `Trace origin mismatch: weatherSnapshot.origin (${weatherSnapshot.origin}) !== envelope.origin (${envelope.origin}).`
+        );
+      }
+      const expectedProvider =
+        envelope.actualModelId !== null
+          ? `${envelope.provider}:${envelope.actualModelId}`
+          : null;
+      if (expectedProvider === null || weatherSnapshot.provider !== expectedProvider) {
+        throw new Error(
+          `Trace provider mismatch: weatherSnapshot.provider (${weatherSnapshot.provider}) !== expected (${String(expectedProvider)}).`
+        );
+      }
+    }
+    hasVerifiedAdvisoryEnvelopeLink = true;
   }
 
   let appliedRainfallPolicyId: string | null = null;
@@ -170,7 +198,7 @@ export function buildRecommendationEvaluationTrace(
     projectorVersion:
       input.projectorVersion !== undefined
         ? input.projectorVersion
-        : envelope !== null && record.weatherSnapshotId !== null
+        : hasVerifiedAdvisoryEnvelopeLink
         ? PROJECTOR_VERSION
         : null,
     appliedRainfallPolicyId,
