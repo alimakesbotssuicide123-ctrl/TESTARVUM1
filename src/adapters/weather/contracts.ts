@@ -240,6 +240,17 @@ export const ProviderEtoSummarySchema = z
         message: 'nonNullCount cannot exceed slotCount.',
       });
     }
+    if (e.sourceWindowFromUtc !== null && e.sourceWindowToUtc !== null) {
+      const fromMs = parseStrictUtcMs(e.sourceWindowFromUtc);
+      const toMs = parseStrictUtcMs(e.sourceWindowToUtc);
+      if (fromMs !== null && toMs !== null && toMs < fromMs) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['sourceWindowToUtc'],
+          message: 'sourceWindowToUtc must be >= sourceWindowFromUtc.',
+        });
+      }
+    }
   });
 export type ProviderEtoSummary = z.infer<typeof ProviderEtoSummarySchema>;
 
@@ -322,6 +333,17 @@ export const CoreMeteorologicalSummarySchema = z
         path: ['tempMeanC'],
         message: 'tempMeanC must be <= tempMaxC.',
       });
+    }
+    if (c.windowFromUtc !== null && c.windowToUtc !== null) {
+      const fromMs = parseStrictUtcMs(c.windowFromUtc);
+      const toMs = parseStrictUtcMs(c.windowToUtc);
+      if (fromMs !== null && toMs !== null && toMs < fromMs) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['windowToUtc'],
+          message: 'windowToUtc must be >= windowFromUtc.',
+        });
+      }
     }
   });
 export type CoreMeteorologicalSummary = z.infer<typeof CoreMeteorologicalSummarySchema>;
@@ -714,7 +736,29 @@ export function validateEnvelopeCrossFieldRules(
     });
   }
 
-  // metaAvailabilityState coherence (F-09).
+  if (
+    env.envelopePurpose === 'ADVISORY_CANDIDATE' &&
+    env.actualModelId !== null &&
+    env.actualModelId !== env.requestedModelId
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['actualModelId'],
+      message: `ADVISORY_CANDIDATE requires actualModelId (${env.actualModelId}) to match requestedModelId (${env.requestedModelId}).`,
+    });
+  }
+
+  // metaAvailabilityState coherence (F-09, N-03).
+  if (
+    env.modelAttributionBasis === 'REQUEST_PLUS_META_CORROBORATED' &&
+    env.metaAvailabilityState !== 'FETCHED_AND_MATCHED'
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['metaAvailabilityState'],
+      message: `modelAttributionBasis=REQUEST_PLUS_META_CORROBORATED requires metaAvailabilityState=FETCHED_AND_MATCHED (got ${env.metaAvailabilityState}).`,
+    });
+  }
   if (env.metaAvailabilityState === 'FETCHED_AND_MATCHED') {
     if (env.rawMetaResponseHash === null || env.rawMetaResponseByteLength === null) {
       ctx.addIssue({
@@ -740,6 +784,30 @@ export function validateEnvelopeCrossFieldRules(
       });
     }
   }
+
+  // Reject duplicate variableAvailability and modelledSoilMoistureLayers entries (N-07).
+  const seenVariables = new Set<string>();
+  env.variableAvailability.forEach((entry, idx) => {
+    if (seenVariables.has(entry.variableName)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['variableAvailability', idx, 'variableName'],
+        message: `Duplicate variableAvailability entry "${entry.variableName}" is not allowed.`,
+      });
+    }
+    seenVariables.add(entry.variableName);
+  });
+  const seenSoilLayers = new Set<string>();
+  env.modelledSoilMoistureLayers.forEach((layer, idx) => {
+    if (seenSoilLayers.has(layer.layerName)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['modelledSoilMoistureLayers', idx, 'layerName'],
+        message: `Duplicate modelledSoilMoistureLayers entry "${layer.layerName}" is not allowed.`,
+      });
+    }
+    seenSoilLayers.add(layer.layerName);
+  });
 
   // Timestamp ordering invariants (F-09).
   if (env.modelInitializationTimeUtc !== null && env.modelAvailabilityTimeUtc !== null) {

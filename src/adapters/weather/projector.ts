@@ -37,7 +37,7 @@ import {
   type ObservedFreshnessMetrics,
   type WeatherIngestionEnvelope,
 } from './contracts';
-import { computeEnvelopeHash } from './hashing';
+import { WeatherIngestionEnvelopeSchema, computeEnvelopeHash } from './hashing';
 import { isModelAdvisoryEligible } from './openMeteoParser';
 
 export interface ProjectEnvelopeInput {
@@ -112,7 +112,18 @@ function inferSlotStepHours(envelope: WeatherIngestionEnvelope): number | null {
 export function projectEnvelopeToWeatherSnapshot(
   input: ProjectEnvelopeInput
 ): ProjectEnvelopeResult {
-  const { envelope } = input;
+  const rawEnvelope = input.envelope;
+  if (rawEnvelope === null || typeof rawEnvelope !== 'object' || Array.isArray(rawEnvelope)) {
+    return {
+      ok: false,
+      reasons: ['ENVELOPE_SCHEMA_INVALID:root:Expected WeatherIngestionEnvelope object.'],
+      projectorVersion: PROJECTOR_VERSION,
+    };
+  }
+
+  // N-03: Fully validate the envelope schema, cross-field invariants, and canonical hash.
+  const envelopeCheck = WeatherIngestionEnvelopeSchema.safeParse(rawEnvelope);
+  const envelope = rawEnvelope;
   const reasons: string[] = [];
 
   if (envelope.envelopePurpose !== 'ADVISORY_CANDIDATE') {
@@ -124,16 +135,34 @@ export function projectEnvelopeToWeatherSnapshot(
   if (envelope.isMultiModelBlended !== false) {
     reasons.push('MULTI_MODEL_BLENDED_OR_UNKNOWN_NOT_PROJECTABLE');
   }
+  if (typeof envelope.requestedModelId !== 'string' || !isModelAdvisoryEligible(envelope.requestedModelId)) {
+    reasons.push(`REQUESTED_MODEL_${String(envelope.requestedModelId)}_NOT_ADVISORY_ELIGIBLE`);
+  }
   if (envelope.actualModelId === null) {
     reasons.push('ACTUAL_MODEL_ID_MISSING');
-  } else if (!isModelAdvisoryEligible(envelope.actualModelId)) {
-    reasons.push(`MODEL_${envelope.actualModelId}_NOT_ADVISORY_ELIGIBLE`);
+  } else if (typeof envelope.actualModelId !== 'string' || !isModelAdvisoryEligible(envelope.actualModelId)) {
+    reasons.push(`MODEL_${String(envelope.actualModelId)}_NOT_ADVISORY_ELIGIBLE`);
+  }
+  if (
+    typeof envelope.requestedModelId === 'string' &&
+    typeof envelope.actualModelId === 'string' &&
+    envelope.actualModelId !== envelope.requestedModelId
+  ) {
+    reasons.push(
+      `MODEL_MISMATCH:requested=${envelope.requestedModelId},actual=${envelope.actualModelId}`
+    );
   }
   if (
     envelope.modelAttributionBasis !== 'EXPLICIT_RESPONSE_FIELD' &&
     envelope.modelAttributionBasis !== 'REQUEST_PLUS_META_CORROBORATED'
   ) {
     reasons.push(`ATTRIBUTION_BASIS_${envelope.modelAttributionBasis}_NOT_PROJECTABLE`);
+  }
+  if (
+    envelope.modelAttributionBasis === 'REQUEST_PLUS_META_CORROBORATED' &&
+    envelope.metaAvailabilityState !== 'FETCHED_AND_MATCHED'
+  ) {
+    reasons.push(`META_CORROBORATION_STATE_${envelope.metaAvailabilityState}_INVALID`);
   }
 
   const rainfallSourceMethod: RainfallSourceMethod =
@@ -143,7 +172,7 @@ export function projectEnvelopeToWeatherSnapshot(
     reasons.push('REAL_ORIGIN_CANNOT_USE_SIMULATED_PRESET_RAINFALL');
   }
 
-  // F-21: Fail closed if rainfall summaries carry missing or non-'mm' units.
+  // F-21 & N-01: Fail closed if rainfall summaries carry missing or non-'mm' units.
   if (envelope.precipitationSummary !== null && envelope.precipitationSummary.unit !== 'mm') {
     reasons.push(`INVALID_PRECIPITATION_UNIT:${envelope.precipitationSummary.unit}`);
   }
@@ -155,14 +184,14 @@ export function projectEnvelopeToWeatherSnapshot(
   }
   if (
     envelope.rainSummary !== null &&
-    envelope.rainSummary.nonNullCount > 0 &&
+    (envelope.rainSummary.nonNullCount > 0 || envelope.rainSummary.totalMmOrNull !== null) &&
     envelope.rainSummary.unit !== 'mm'
   ) {
     reasons.push(`INVALID_RAIN_UNIT:${envelope.rainSummary.unit}`);
   }
   if (
     envelope.rain48hSummary !== null &&
-    envelope.rain48hSummary.nonNullCount > 0 &&
+    (envelope.rain48hSummary.nonNullCount > 0 || envelope.rain48hSummary.totalMmOrNull !== null) &&
     envelope.rain48hSummary.unit !== 'mm'
   ) {
     reasons.push(`INVALID_RAIN_48H_UNIT:${envelope.rain48hSummary.unit}`);
@@ -202,9 +231,35 @@ export function projectEnvelopeToWeatherSnapshot(
     }
   }
 
-  const expectedEnvelopeHash = computeEnvelopeHash(envelope);
-  if (envelope.envelopeHash !== expectedEnvelopeHash) {
-    reasons.push('ENVELOPE_HASH_MISMATCH');
+  if (!envelopeCheck.success) {
+    for (const issue of envelopeCheck.error.issues) {
+      if (
+        issue.path.length === 1 &&
+        issue.path[0] === 'envelopeHash' &&
+        issue.message.includes('does not match')
+      ) {
+        reasons.push('ENVELOPE_HASH_MISMATCH');
+      } else {
+        reasons.push(
+          `ENVELOPE_SCHEMA_INVALID:${issue.path.join('.')}:${issue.message}`
+        );
+      }
+    }
+    return {
+      ok: false,
+      reasons: Array.from(new Set(reasons)),
+      projectorVersion: PROJECTOR_VERSION,
+    };
+  }
+
+  const validEnvelope = envelopeCheck.data;
+  try {
+    const expectedEnvelopeHash = computeEnvelopeHash(validEnvelope);
+    if (validEnvelope.envelopeHash !== expectedEnvelopeHash) {
+      reasons.push('ENVELOPE_HASH_MISMATCH');
+    }
+  } catch {
+    reasons.push('ENVELOPE_HASH_COMPUTE_FAILED');
   }
 
   const targetWindowStartUtc =

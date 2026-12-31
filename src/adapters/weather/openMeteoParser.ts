@@ -70,6 +70,7 @@ const ACCEPTED_UTC_TIMEZONES: ReadonlySet<string> = new Set([
 
 const SHORTWAVE_DAILY_UNITS: ReadonlySet<string> = new Set(['MJ/m²', 'MJ/m2']);
 const SHORTWAVE_HOURLY_UNITS: ReadonlySet<string> = new Set(['W/m²', 'W/m2']);
+const SOIL_MOISTURE_UNITS: ReadonlySet<string> = new Set(['m³/m³', 'm3/m3']);
 const DEFAULT_HOURLY_STEP_SECONDS = 3600;
 
 export interface OpenMeteoModelSpec {
@@ -684,14 +685,32 @@ function summarizePrecipitationWindow(params: {
   targetSlots: number;
   expectedStepMs: number;
   fieldLabel?: 'PRECIP' | 'RAIN';
-}): { summary: PrecipitationSeriesSummary | null; invalidReason: string | null } {
+}): {
+  summary: PrecipitationSeriesSummary | null;
+  invalidReason: string | null;
+  invalidReasons: string[];
+  hasNegativeValue: boolean;
+  hasMalformedInWindow: boolean;
+} {
   if (params.series === null || params.timesUtc.length === 0) {
-    return { summary: null, invalidReason: null };
+    return {
+      summary: null,
+      invalidReason: null,
+      invalidReasons: [],
+      hasNegativeValue: false,
+      hasMalformedInWindow: false,
+    };
   }
   const { values, malformedIndices } = params.series;
   const sliceLen = Math.min(params.targetSlots, values.length, params.timesUtc.length);
   if (sliceLen <= 0) {
-    return { summary: null, invalidReason: null };
+    return {
+      summary: null,
+      invalidReason: null,
+      invalidReasons: [],
+      hasNegativeValue: false,
+      hasMalformedInWindow: false,
+    };
   }
 
   const label = params.fieldLabel ?? 'PRECIP';
@@ -730,17 +749,20 @@ function summarizePrecipitationWindow(params: {
   const validTotal =
     isComplete && contiguous && unitValid && !hasNegativeValue && !hasMalformedInWindow;
 
-  let invalidReason: string | null = null;
+  const invalidReasons: string[] = [];
   if (unitMissing) {
-    invalidReason = `MISSING_${label}_UNIT`;
+    invalidReasons.push(`MISSING_${label}_UNIT`);
   } else if (!unitValid) {
-    invalidReason = `INVALID_${label}_UNIT:${resolvedUnit}`;
-  } else if (hasNegativeValue) {
-    invalidReason = 'NEGATIVE_PRECIPITATION_VALUE';
-  } else if (hasMalformedInWindow) {
-    invalidReason = 'MALFORMED_PRECIPITATION_VALUE';
-  } else if (!contiguous) {
-    invalidReason = 'PRECIPITATION_WINDOW_DISCONTINUOUS';
+    invalidReasons.push(`INVALID_${label}_UNIT:${resolvedUnit}`);
+  }
+  if (hasNegativeValue) {
+    invalidReasons.push('NEGATIVE_PRECIPITATION_VALUE');
+  }
+  if (hasMalformedInWindow) {
+    invalidReasons.push('MALFORMED_PRECIPITATION_VALUE');
+  }
+  if (!contiguous) {
+    invalidReasons.push('PRECIPITATION_WINDOW_DISCONTINUOUS');
   }
 
   const windowFromUtc = params.timesUtc[0] ?? null;
@@ -755,7 +777,10 @@ function summarizePrecipitationWindow(params: {
       slotCount: sliceLen,
       nonNullCount,
     },
-    invalidReason,
+    invalidReason: invalidReasons[0] ?? null,
+    invalidReasons,
+    hasNegativeValue,
+    hasMalformedInWindow,
   };
 }
 
@@ -894,7 +919,13 @@ function buildCoreSummary(params: {
   }
   if (shortwaveRadiationSumMJm2 === null && swSeries && windowContiguous) {
     const hourlyUnit = params.hourlyUnits.shortwave_radiation;
-    const hourlyUnitOk = hourlyUnit === undefined || SHORTWAVE_HOURLY_UNITS.has(hourlyUnit);
+    const resolvedHourlyUnit =
+      typeof hourlyUnit === 'string' && hourlyUnit.trim().length > 0
+        ? hourlyUnit
+        : null;
+    // N-02: Require explicit shortwave radiation unit evidence; never assume missing unit is W/m².
+    const hourlyUnitOk =
+      resolvedHourlyUnit !== null && SHORTWAVE_HOURLY_UNITS.has(resolvedHourlyUnit);
     if (hourlyUnitOk) {
       const validSw: number[] = [];
       let badInWindow = false;
@@ -954,7 +985,11 @@ function buildProviderEtoSummary(params: {
     if (dailyEto && dailyEto.values.length > 0) {
       params.dailyMalformedCounter.count += dailyEto.malformedIndices.size;
       const dailyUnit = params.dailyUnits.et0_fao_evapotranspiration;
-      const unitOk = dailyUnit === 'mm';
+      const resolvedDailyUnit =
+        typeof dailyUnit === 'string' && dailyUnit.trim().length > 0
+          ? dailyUnit
+          : null;
+      const unitOk = resolvedDailyUnit === 'mm';
       const aligned = matchingDailyIdx >= 0 && matchingDailyIdx < dailyEto.values.length;
       const alignedVal =
         aligned && !dailyEto.malformedIndices.has(matchingDailyIdx)
@@ -969,7 +1004,7 @@ function buildProviderEtoSummary(params: {
             ? roundNumber(alignedVal, 3)
             : null,
         methodLabel: 'FAO-56 Penman-Monteith (provider-computed audit only)',
-        unit: dailyUnit ?? 'undefined',
+        unit: resolvedDailyUnit ?? 'missing',
         sourceWindowFromUtc: aligned ? (params.dailyTimesUtc[matchingDailyIdx] ?? null) : null,
         sourceWindowToUtc: aligned ? (params.dailyTimesUtc[matchingDailyIdx] ?? null) : null,
         nonNullCount,
@@ -1522,6 +1557,12 @@ export function parseOpenMeteoForecastToEnvelope(
     dailyMalformedCounter,
   });
 
+  const pushBlockedReason = (reason: string): void => {
+    if (!blockedReasons.includes(reason)) {
+      blockedReasons.push(reason);
+    }
+  };
+
   const precipRes = summarizePrecipitationWindow({
     series: hourlySeriesMap.get('precipitation') ?? null,
     timesUtc: hourlyTimesUtc,
@@ -1531,8 +1572,8 @@ export function parseOpenMeteoForecastToEnvelope(
     fieldLabel: 'PRECIP',
   });
   const precipitationSummary = precipRes.summary;
-  if (precipRes.invalidReason) {
-    blockedReasons.push(precipRes.invalidReason);
+  for (const reason of precipRes.invalidReasons) {
+    pushBlockedReason(reason);
   }
 
   const rainRes = summarizePrecipitationWindow({
@@ -1544,17 +1585,19 @@ export function parseOpenMeteoForecastToEnvelope(
     fieldLabel: 'RAIN',
   });
   const rainSummary = rainRes.summary;
-  // Block only when rain values are actually present with missing/invalid units.
+  // N-01: Block when optional rain has populated, negative, or malformed entries in the window.
+  // Absent or all-null optional rain remains non-blocking.
   if (
     rainSummary !== null &&
-    rainSummary.nonNullCount > 0 &&
-    (rainRes.invalidReason === 'MISSING_RAIN_UNIT' ||
-      (rainRes.invalidReason !== null && rainRes.invalidReason.startsWith('INVALID_RAIN_UNIT:')))
+    (rainSummary.nonNullCount > 0 || rainRes.hasNegativeValue || rainRes.hasMalformedInWindow)
   ) {
-    blockedReasons.push(rainRes.invalidReason);
+    for (const reason of rainRes.invalidReasons) {
+      pushBlockedReason(reason);
+    }
   }
 
-  // F-13: Deterministic hash-bound 48h precipitation & rain summaries.
+  // F-13 & N-01: Deterministic hash-bound 48h precipitation & rain summaries.
+  const hasFull48hWindow = hourlyTimesUtc.length >= slots48h;
   const precip48hRes = summarizePrecipitationWindow({
     series: hourlySeriesMap.get('precipitation') ?? null,
     timesUtc: hourlyTimesUtc,
@@ -1563,8 +1606,11 @@ export function parseOpenMeteoForecastToEnvelope(
     expectedStepMs,
     fieldLabel: 'PRECIP',
   });
-  const precipitation48hSummary =
-    hourlyTimesUtc.length >= slots48h ? precip48hRes.summary : null;
+  const precipitation48hSummary = hasFull48hWindow ? precip48hRes.summary : null;
+  for (const reason of precip48hRes.invalidReasons) {
+    if (!hasFull48hWindow && reason === 'PRECIPITATION_WINDOW_DISCONTINUOUS') continue;
+    pushBlockedReason(reason);
+  }
 
   const rain48hRes = summarizePrecipitationWindow({
     series: hourlySeriesMap.get('rain') ?? null,
@@ -1574,16 +1620,16 @@ export function parseOpenMeteoForecastToEnvelope(
     expectedStepMs,
     fieldLabel: 'RAIN',
   });
-  const rain48hSummary =
-    hourlyTimesUtc.length >= slots48h ? rain48hRes.summary : null;
+  const rain48hSummary = hasFull48hWindow ? rain48hRes.summary : null;
   if (
-    rain48hSummary !== null &&
-    rain48hSummary.nonNullCount > 0 &&
-    (rain48hRes.invalidReason === 'MISSING_RAIN_UNIT' ||
-      (rain48hRes.invalidReason !== null && rain48hRes.invalidReason.startsWith('INVALID_RAIN_UNIT:')))
+    rain48hRes.summary !== null &&
+    (rain48hRes.summary.nonNullCount > 0 ||
+      rain48hRes.hasNegativeValue ||
+      rain48hRes.hasMalformedInWindow)
   ) {
-    if (!blockedReasons.includes(rain48hRes.invalidReason)) {
-      blockedReasons.push(rain48hRes.invalidReason);
+    for (const reason of rain48hRes.invalidReasons) {
+      if (!hasFull48hWindow && reason === 'PRECIPITATION_WINDOW_DISCONTINUOUS') continue;
+      pushBlockedReason(reason);
     }
   }
 
@@ -1591,27 +1637,37 @@ export function parseOpenMeteoForecastToEnvelope(
   const popSeries = hourlySeriesMap.get('precipitation_probability');
   if (popSeries) {
     const popArr = popSeries.values;
+    const rawPopUnit = hourlyUnits.precipitation_probability;
+    const resolvedPopUnit =
+      typeof rawPopUnit === 'string' && rawPopUnit.trim().length > 0
+        ? rawPopUnit
+        : null;
+    // N-02: Require explicit '%' unit evidence; never default missing unit to '%'.
+    const popUnitValid = resolvedPopUnit === '%';
     let presentCount = 0;
     let nonZeroCount = 0;
     let maxPct: number | null = null;
     let lastValidIdx = -1;
     let firstWindowMax: number | null = null;
-    for (let i = 0; i < popArr.length; i += 1) {
-      if (popSeries.malformedIndices.has(i)) continue;
-      const v = popArr[i];
-      if (v !== null && v >= 0 && v <= 100) {
-        presentCount += 1;
-        if (v > 0) nonZeroCount += 1;
-        if (maxPct === null || v > maxPct) maxPct = v;
-        if (i < targetSlots && (firstWindowMax === null || v > firstWindowMax)) {
-          firstWindowMax = v;
+    if (popUnitValid) {
+      for (let i = 0; i < popArr.length; i += 1) {
+        if (popSeries.malformedIndices.has(i)) continue;
+        const v = popArr[i];
+        if (v !== null && v >= 0 && v <= 100) {
+          presentCount += 1;
+          if (v > 0) nonZeroCount += 1;
+          if (maxPct === null || v > maxPct) maxPct = v;
+          if (i < targetSlots && (firstWindowMax === null || v > firstWindowMax)) {
+            firstWindowMax = v;
+          }
+          lastValidIdx = i;
         }
-        lastValidIdx = i;
       }
     }
-    const lastValidUtc = lastValidIdx >= 0 ? (hourlyTimesUtc[lastValidIdx] ?? null) : null;
+    const lastValidUtc =
+      popUnitValid && lastValidIdx >= 0 ? (hourlyTimesUtc[lastValidIdx] ?? null) : null;
     let horizonMismatchHours: number | null = null;
-    if (lastValidUtc !== null && coreCoverageEndUtc !== null) {
+    if (popUnitValid && lastValidUtc !== null && coreCoverageEndUtc !== null) {
       const lastMs = parseStrictUtcMs(lastValidUtc);
       const coreMs = parseStrictUtcMs(coreCoverageEndUtc);
       if (lastMs !== null && coreMs !== null) {
@@ -1620,7 +1676,7 @@ export function parseOpenMeteoForecastToEnvelope(
     }
 
     let attributionStatus: PrecipitationProbabilityAttribution = 'UNKNOWN';
-    if (isBlendedResponseOrRequest) {
+    if (!popUnitValid || isBlendedResponseOrRequest) {
       attributionStatus = 'UNKNOWN';
     } else if (horizonMismatchHours !== null && horizonMismatchHours !== 0) {
       attributionStatus = 'AUXILIARY_UNATTRIBUTED_SOURCE';
@@ -1629,11 +1685,11 @@ export function parseOpenMeteoForecastToEnvelope(
     }
 
     precipitationProbability = {
-      unit: hourlyUnits.precipitation_probability ?? '%',
-      maxPct,
-      firstWindowPct: firstWindowMax,
-      nonZeroCount,
-      presentCount,
+      unit: resolvedPopUnit ?? 'missing',
+      maxPct: popUnitValid ? maxPct : null,
+      firstWindowPct: popUnitValid ? firstWindowMax : null,
+      nonZeroCount: popUnitValid ? nonZeroCount : 0,
+      presentCount: popUnitValid ? presentCount : 0,
       totalCount: popArr.length,
       lastValidUtc,
       horizonMismatchHours,
@@ -1661,12 +1717,23 @@ export function parseOpenMeteoForecastToEnvelope(
     const meta = SOIL_LAYER_METADATA[varName];
     if (!meta) continue;
     const arr = series.values;
-    const validVals = arr.filter(
-      (v, idx): v is number =>
-        !series.malformedIndices.has(idx) && v !== null && v >= 0 && v <= 1
-    );
+    const rawSoilUnit = hourlyUnits[varName];
+    const resolvedSoilUnit =
+      typeof rawSoilUnit === 'string' && rawSoilUnit.trim().length > 0
+        ? rawSoilUnit
+        : null;
+    // N-02: Require explicit volumetric soil-moisture unit evidence (m³/m³ or m3/m3).
+    const soilUnitValid =
+      resolvedSoilUnit !== null && SOIL_MOISTURE_UNITS.has(resolvedSoilUnit);
+    const validVals = soilUnitValid
+      ? arr.filter(
+          (v, idx): v is number =>
+            !series.malformedIndices.has(idx) && v !== null && v >= 0 && v <= 1
+        )
+      : [];
     const presentCount = validVals.length;
     const firstValueM3M3 =
+      soilUnitValid &&
       !series.malformedIndices.has(0) &&
       arr[0] !== null &&
       arr[0] >= 0 &&
@@ -1687,7 +1754,7 @@ export function parseOpenMeteoForecastToEnvelope(
       layerName: varName,
       depthTopCm: meta.depthTopCm,
       depthBottomCm: meta.depthBottomCm,
-      unit: hourlyUnits[varName] ?? 'undefined',
+      unit: resolvedSoilUnit ?? 'missing',
       schemeOwner: meta.schemeOwner,
       isNativeToModel: spec ? spec.nativeSoilLayers.includes(varName) : false,
       isAliasedToLayer: aliasMap.get(varName) ?? null,

@@ -18,7 +18,9 @@
  */
 
 import {
+  RainfallSourceMethodSchema,
   computeSnapshotHash,
+  parseStrictUtcMs,
   type ArvumRepositories,
   type DataOrigin,
   type DecisionInputSnapshot,
@@ -265,11 +267,12 @@ export function createInMemoryWeatherFoundationRepositories(
     if (criteria.provider !== undefined && snap.provider !== criteria.provider) {
       return false;
     }
-    if (
-      criteria.sinceValidToUtc !== undefined &&
-      snap.validToUtc < criteria.sinceValidToUtc
-    ) {
-      return false;
+    if (criteria.sinceValidToUtc !== undefined) {
+      const snapMs = parseStrictUtcMs(snap.validToUtc);
+      const sinceMs = parseStrictUtcMs(criteria.sinceValidToUtc);
+      if (snapMs === null || sinceMs === null || snapMs < sinceMs) {
+        return false;
+      }
     }
     return true;
   };
@@ -282,6 +285,14 @@ export function createInMemoryWeatherFoundationRepositories(
     async listByFarm(farmId, criteria) {
       assertTenantId(farmId, 'weatherQuery.listByFarm');
       const limit = validateLimit(criteria?.limit, 'weatherQuery.listByFarm');
+      if (
+        criteria?.sinceValidToUtc !== undefined &&
+        parseStrictUtcMs(criteria.sinceValidToUtc) === null
+      ) {
+        throw new Error(
+          `weatherQuery.listByFarm received invalid sinceValidToUtc (${String(criteria.sinceValidToUtc)}): must be a strict UTC ISO-8601 timestamp.`
+        );
+      }
       const all = await resolveSnapshotsForFarm(farmId);
       const filtered = all
         .filter((s) => s.farmId === farmId && matchesCriteria(s, criteria))
@@ -534,9 +545,22 @@ export interface ReplayVerificationInput {
   weatherSnapshot?: WeatherSnapshot | null;
   rawResponseBytes?: Uint8Array | null;
   rawMetaBytes?: Uint8Array | null;
+  /**
+   * Independent caller-supplied evaluation timestamp for Step 6 projector replay.
+   * Defaults to `recommendation.evaluatedAtUtc` (NEVER untrusted `weatherSnapshot.freshness.evaluatedAtUtc`).
+   */
   reprojectEvaluatedAtUtc?: string;
   reprojectFreshnessPolicy?: FreshnessPolicyConfig;
+  /**
+   * Independent caller-supplied expected rainfall sourceMethod for Step 6 projector replay.
+   * Required when forecast rainfall exists on the envelope or snapshot; NEVER derived from `weatherSnapshot`.
+   */
   reprojectForecastRainfallSourceMethod?: RainfallSourceMethod;
+  /**
+   * Independent caller-supplied expected cache flag for Step 6 projector replay.
+   * Required for Step 6 parity verification; NEVER derived from untrusted `weatherSnapshot.cacheMetadata.fromCache`.
+   */
+  reprojectFromCache?: boolean;
   reprojectTargetWindowStartUtc?: string | null;
   reprojectTargetWindowEndUtc?: string | null;
 }
@@ -549,7 +573,7 @@ export interface ReplayVerificationResult {
     step3EnvelopeHash: boolean | 'SKIPPED';
     step4RawByteHashes: boolean | 'SKIPPED';
     step5CrossEntityLinkage: boolean;
-    step6ProjectorParity: boolean | 'SKIPPED';
+    step6ProjectorParity: boolean | 'SKIPPED' | 'UNVERIFIABLE';
   };
   /**
    * Explicit verification tier disclosure (F-07):
@@ -560,7 +584,7 @@ export interface ReplayVerificationResult {
    */
   verificationTiers: {
     cryptographicLinkage: boolean;
-    projectorReconstruction: boolean | 'SKIPPED';
+    projectorReconstruction: boolean | 'SKIPPED' | 'UNVERIFIABLE';
     fullEngineReplay: 'NOT_EXECUTED_REQUIRES_BRIDGE_INPUTS';
   };
   failures: string[];
@@ -615,27 +639,44 @@ export function verifyRecommendationReplay(
   const { recommendation, trace, envelope, weatherSnapshot } = input;
 
   // Step 1: DecisionInputSnapshot hash integrity
-  const computedInputHash = computeSnapshotHash(recommendation.inputSnapshot);
-  const step1InputSnapshotHash =
-    computedInputHash === recommendation.inputSnapshotHash;
-  if (!step1InputSnapshotHash) {
-    failures.push('STEP1_INPUT_SNAPSHOT_HASH_MISMATCH');
+  let step1InputSnapshotHash = false;
+  try {
+    const computedInputHash = computeSnapshotHash(recommendation.inputSnapshot);
+    step1InputSnapshotHash =
+      computedInputHash === recommendation.inputSnapshotHash;
+    if (!step1InputSnapshotHash) {
+      failures.push('STEP1_INPUT_SNAPSHOT_HASH_MISMATCH');
+    }
+  } catch {
+    step1InputSnapshotHash = false;
+    failures.push('STEP1_INPUT_SNAPSHOT_HASH_COMPUTE_FAILED');
   }
 
   // Step 2: Trace hash integrity
-  const computedTraceHash = computeTraceHash(trace);
-  const step2TraceHash = computedTraceHash === trace.traceHash;
-  if (!step2TraceHash) {
-    failures.push('STEP2_TRACE_HASH_MISMATCH');
+  let step2TraceHash = false;
+  try {
+    const computedTraceHash = computeTraceHash(trace);
+    step2TraceHash = computedTraceHash === trace.traceHash;
+    if (!step2TraceHash) {
+      failures.push('STEP2_TRACE_HASH_MISMATCH');
+    }
+  } catch {
+    step2TraceHash = false;
+    failures.push('STEP2_TRACE_HASH_COMPUTE_FAILED');
   }
 
   // Step 3: Envelope hash integrity (optional)
   let step3EnvelopeHash: boolean | 'SKIPPED' = 'SKIPPED';
   if (envelope != null) {
-    const computedEnvHash = computeEnvelopeHash(envelope);
-    step3EnvelopeHash = computedEnvHash === envelope.envelopeHash;
-    if (!step3EnvelopeHash) {
-      failures.push('STEP3_ENVELOPE_HASH_MISMATCH');
+    try {
+      const computedEnvHash = computeEnvelopeHash(envelope);
+      step3EnvelopeHash = computedEnvHash === envelope.envelopeHash;
+      if (!step3EnvelopeHash) {
+        failures.push('STEP3_ENVELOPE_HASH_MISMATCH');
+      }
+    } catch {
+      step3EnvelopeHash = false;
+      failures.push('STEP3_ENVELOPE_HASH_COMPUTE_FAILED');
     }
   }
 
@@ -761,30 +802,54 @@ export function verifyRecommendationReplay(
     }
   }
 
-  // Step 6: Deterministic full-field projector re-execution parity (F-07)
-  let step6ProjectorParity: boolean | 'SKIPPED' = 'SKIPPED';
+  // Step 6: Deterministic full-field projector re-execution parity (F-07, N-04)
+  // NEVER derive expected projector inputs from the untrusted weatherSnapshot being verified.
+  let step6ProjectorParity: boolean | 'SKIPPED' | 'UNVERIFIABLE' = 'SKIPPED';
   if (envelope != null && weatherSnapshot != null) {
-    const evalAt =
-      input.reprojectEvaluatedAtUtc ??
-      weatherSnapshot.freshness.evaluatedAtUtc ??
-      recommendation.evaluatedAtUtc;
-    const replayProj = projectEnvelopeToWeatherSnapshot({
-      envelope,
-      snapshotId: weatherSnapshot.id,
-      evaluatedAtUtc: evalAt,
-      freshnessPolicy: input.reprojectFreshnessPolicy,
-      forecastRainfallSourceMethod:
-        input.reprojectForecastRainfallSourceMethod ??
-        weatherSnapshot.forecastRainfall[0]?.sourceMethod ??
-        'GRIDDED_MODEL',
-      fromCache: weatherSnapshot.cacheMetadata.fromCache,
-      targetWindowStartUtc: input.reprojectTargetWindowStartUtc,
-      targetWindowEndUtc: input.reprojectTargetWindowEndUtc,
-    });
-    if (!replayProj.ok) {
-      step6ProjectorParity = false;
-      failures.push(`STEP6_REPROJECTION_REJECTED:${replayProj.reasons.join(',')}`);
+    const unverifiableReasons: string[] = [];
+    const evalAt = input.reprojectEvaluatedAtUtc ?? recommendation.evaluatedAtUtc;
+
+    if (input.reprojectFromCache === undefined) {
+      unverifiableReasons.push('STEP6_UNVERIFIABLE_MISSING_REPROJECT_FROM_CACHE');
+    } else if (typeof input.reprojectFromCache !== 'boolean') {
+      unverifiableReasons.push('STEP6_INVALID_REPROJECT_FROM_CACHE');
+    }
+
+    const needsForecastSourceMethod =
+      envelope.precipitationSummary !== null ||
+      envelope.precipitation48hSummary !== null ||
+      weatherSnapshot.forecastRainfall.length > 0;
+    if (input.reprojectForecastRainfallSourceMethod === undefined) {
+      if (needsForecastSourceMethod) {
+        unverifiableReasons.push(
+          'STEP6_UNVERIFIABLE_MISSING_REPROJECT_FORECAST_RAINFALL_SOURCE_METHOD'
+        );
+      }
+    } else if (
+      !RainfallSourceMethodSchema.safeParse(input.reprojectForecastRainfallSourceMethod)
+        .success
+    ) {
+      unverifiableReasons.push('STEP6_INVALID_REPROJECT_FORECAST_RAINFALL_SOURCE_METHOD');
+    }
+
+    if (unverifiableReasons.length > 0) {
+      step6ProjectorParity = 'UNVERIFIABLE';
+      failures.push(...unverifiableReasons);
     } else {
+      const replayProj = projectEnvelopeToWeatherSnapshot({
+        envelope,
+        snapshotId: weatherSnapshot.id,
+        evaluatedAtUtc: evalAt,
+        freshnessPolicy: input.reprojectFreshnessPolicy,
+        forecastRainfallSourceMethod: input.reprojectForecastRainfallSourceMethod,
+        fromCache: input.reprojectFromCache,
+        targetWindowStartUtc: input.reprojectTargetWindowStartUtc,
+        targetWindowEndUtc: input.reprojectTargetWindowEndUtc,
+      });
+      if (!replayProj.ok) {
+        step6ProjectorParity = false;
+        failures.push(`STEP6_REPROJECTION_REJECTED:${replayProj.reasons.join(',')}`);
+      } else {
       const rp = replayProj.snapshot;
       const step6Mismatches: string[] = [];
       const cmp = (field: string, expected: unknown, actual: unknown): void => {
@@ -879,6 +944,7 @@ export function verifyRecommendationReplay(
         failures.push(
           `STEP6_PROJECTED_SNAPSHOT_PARITY_MISMATCH:${step6Mismatches.join(',')}`
         );
+      }
       }
     }
   }
