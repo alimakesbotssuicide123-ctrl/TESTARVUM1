@@ -31,6 +31,7 @@ import {
 import type {
   FallbackLineage,
   FreshnessPolicyConfig,
+  ObservedFreshnessMetrics,
   RecommendationEvaluationTrace,
   WeatherIngestionEnvelope,
 } from './contracts';
@@ -358,8 +359,24 @@ export function createInMemoryWeatherFoundationRepositories(
     },
 
     async append(envelope) {
-      assertTenantId(envelope.farmId, 'envelopes.append');
-      const check = WeatherIngestionEnvelopeSchema.safeParse(envelope);
+      // NEW-03 & NEW-02: Validate object shape and schema inside an exception boundary
+      // BEFORE reading envelope.farmId or mutating repository state.
+      let check: ReturnType<typeof WeatherIngestionEnvelopeSchema.safeParse>;
+      try {
+        if (!isPlainRecord(envelope)) {
+          throw new Error(
+            'Invalid WeatherIngestionEnvelope: expected a non-null plain object.'
+          );
+        }
+        check = WeatherIngestionEnvelopeSchema.safeParse(envelope);
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('Invalid WeatherIngestionEnvelope:')) {
+          throw err;
+        }
+        throw new Error(
+          `Invalid WeatherIngestionEnvelope: failed to inspect input (${err instanceof Error ? err.message : String(err)}).`
+        );
+      }
       if (!check.success) {
         throw new Error(
           `Invalid WeatherIngestionEnvelope: ${check.error.issues
@@ -367,6 +384,7 @@ export function createInMemoryWeatherFoundationRepositories(
             .join('; ')}`
         );
       }
+      assertTenantId(check.data.farmId, 'envelopes.append');
       if (envelopesById.has(check.data.id)) {
         throw new Error(`Duplicate WeatherIngestionEnvelope id: ${check.data.id}`);
       }
@@ -462,8 +480,27 @@ export function createInMemoryWeatherFoundationRepositories(
     },
 
     async append(trace) {
-      assertTenantId(trace.farmId, 'traces.append');
-      const check = RecommendationEvaluationTraceSchema.safeParse(trace);
+      // NEW-03 & NEW-02: Validate object shape and schema inside an exception boundary
+      // BEFORE reading trace.farmId or mutating repository state.
+      let check: ReturnType<typeof RecommendationEvaluationTraceSchema.safeParse>;
+      try {
+        if (!isPlainRecord(trace)) {
+          throw new Error(
+            'Invalid RecommendationEvaluationTrace: expected a non-null plain object.'
+          );
+        }
+        check = RecommendationEvaluationTraceSchema.safeParse(trace);
+      } catch (err) {
+        if (
+          err instanceof Error &&
+          err.message.startsWith('Invalid RecommendationEvaluationTrace:')
+        ) {
+          throw err;
+        }
+        throw new Error(
+          `Invalid RecommendationEvaluationTrace: failed to inspect input (${err instanceof Error ? err.message : String(err)}).`
+        );
+      }
       if (!check.success) {
         throw new Error(
           `Invalid RecommendationEvaluationTrace: ${check.error.issues
@@ -472,6 +509,7 @@ export function createInMemoryWeatherFoundationRepositories(
         );
       }
       const valid = check.data;
+      assertTenantId(valid.farmId, 'traces.append');
       if (tracesById.has(valid.id)) {
         throw new Error(`Duplicate RecommendationEvaluationTrace id: ${valid.id}`);
       }
@@ -546,14 +584,15 @@ export interface ReplayVerificationInput {
   rawResponseBytes?: Uint8Array | null;
   rawMetaBytes?: Uint8Array | null;
   /**
-   * Independent caller-supplied evaluation timestamp for Step 6 projector replay.
-   * Defaults to `recommendation.evaluatedAtUtc` (NEVER untrusted `weatherSnapshot.freshness.evaluatedAtUtc`).
+   * Independent caller-supplied evaluation timestamp for Step 6 projector replay (D-04).
+   * Required for Step 6 parity verification; NEVER derived from untrusted `weatherSnapshot`
+   * or unhashed `recommendation.evaluatedAtUtc`.
    */
   reprojectEvaluatedAtUtc?: string;
   reprojectFreshnessPolicy?: FreshnessPolicyConfig;
   /**
-   * Independent caller-supplied expected rainfall sourceMethod for Step 6 projector replay.
-   * Required when forecast rainfall exists on the envelope or snapshot; NEVER derived from `weatherSnapshot`.
+   * Independent caller-supplied expected rainfall sourceMethod for Step 6 projector replay (D-07).
+   * Required when the envelope projects one or more forecastRainfall entries; NEVER derived from `weatherSnapshot`.
    */
   reprojectForecastRainfallSourceMethod?: RainfallSourceMethod;
   /**
@@ -590,10 +629,34 @@ export interface ReplayVerificationResult {
   failures: string[];
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isValidRainfallWindowArray(
+  value: unknown
+): value is ReadonlyArray<WeatherSnapshot['forecastRainfall'][number]> {
+  if (!Array.isArray(value)) return false;
+  for (const item of value) {
+    if (!isPlainRecord(item)) return false;
+    if (
+      typeof item.window !== 'string' ||
+      typeof item.fromUtc !== 'string' ||
+      typeof item.toUtc !== 'string' ||
+      !(item.totalMm === null || (typeof item.totalMm === 'number' && Number.isFinite(item.totalMm))) ||
+      typeof item.sourceMethod !== 'string'
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function rainfallArraysEqual(
-  a: ReadonlyArray<WeatherSnapshot['forecastRainfall'][number]>,
-  b: ReadonlyArray<WeatherSnapshot['forecastRainfall'][number]>
+  a: unknown,
+  b: unknown
 ): boolean {
+  if (!isValidRainfallWindowArray(a) || !isValidRainfallWindowArray(b)) return false;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
     if (
@@ -607,6 +670,55 @@ function rainfallArraysEqual(
     }
   }
   return true;
+}
+
+/**
+ * Compares weather-side freshness metrics produced by projector replay against
+ * hash-bound trace.observedFreshnessMetrics (D-04). Reading-specific fields and
+ * READING_FRESHNESS_MAX_AGE_UNSET are excluded because the projector has no reading input.
+ */
+function weatherFreshnessMetricsMatchTrace(
+  projected: ObservedFreshnessMetrics,
+  traced: ObservedFreshnessMetrics | null | undefined
+): boolean {
+  if (!isPlainRecord(traced)) return false;
+  if (
+    projected.state !== traced.state ||
+    projected.modelRunAgeSeconds !== traced.modelRunAgeSeconds ||
+    projected.providerPublicationLagSeconds !== traced.providerPublicationLagSeconds ||
+    projected.cacheFetchAgeSeconds !== traced.cacheFetchAgeSeconds ||
+    projected.forecastCoverageState !== traced.forecastCoverageState ||
+    projected.targetWindowStartUtc !== traced.targetWindowStartUtc ||
+    projected.targetWindowEndUtc !== traced.targetWindowEndUtc ||
+    projected.maxRunAgeSeconds !== traced.maxRunAgeSeconds ||
+    projected.maxCacheAgeSeconds !== traced.maxCacheAgeSeconds
+  ) {
+    return false;
+  }
+  if (!Array.isArray(traced.flags)) return false;
+  const projFlags = projected.flags
+    .filter((f) => f !== 'READING_FRESHNESS_MAX_AGE_UNSET')
+    .sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+  const traceFlags = traced.flags
+    .filter((f) => f !== 'READING_FRESHNESS_MAX_AGE_UNSET')
+    .sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+  if (projFlags.length !== traceFlags.length) return false;
+  for (let i = 0; i < projFlags.length; i += 1) {
+    if (projFlags[i] !== traceFlags[i]) return false;
+  }
+  return true;
+}
+
+function envelopeProjectsForecastRainfall(env: unknown): boolean {
+  if (!isPlainRecord(env)) return false;
+  const hasSummaryWindow = (summary: unknown): boolean =>
+    isPlainRecord(summary) &&
+    typeof summary.windowFromUtc === 'string' &&
+    typeof summary.windowToUtc === 'string';
+  return (
+    hasSummaryWindow(env.precipitationSummary) ||
+    hasSummaryWindow(env.precipitation48hSummary)
+  );
 }
 
 function fallbackLineageEqual(
@@ -716,235 +828,296 @@ export function verifyRecommendationReplay(
 
   // Step 5: Cross-entity linkage & provenance parity
   let step5CrossEntityLinkage = true;
-  if (trace.farmId !== recommendation.farmId) {
-    step5CrossEntityLinkage = false;
-    failures.push('STEP5_TRACE_FARM_ID_MISMATCH');
-  }
-  if (trace.recommendationId !== recommendation.id) {
-    step5CrossEntityLinkage = false;
-    failures.push('STEP5_TRACE_RECOMMENDATION_ID_MISMATCH');
-  }
-  if (trace.inputSnapshotHash !== recommendation.inputSnapshotHash) {
-    step5CrossEntityLinkage = false;
-    failures.push('STEP5_TRACE_INPUT_SNAPSHOT_HASH_MISMATCH');
-  }
-  if (trace.engineVersion !== recommendation.engineVersion) {
-    step5CrossEntityLinkage = false;
-    failures.push('STEP5_TRACE_ENGINE_VERSION_MISMATCH');
-  }
-  if (trace.weatherSnapshotId !== recommendation.weatherSnapshotId) {
-    step5CrossEntityLinkage = false;
-    failures.push('STEP5_TRACE_WEATHER_SNAPSHOT_ID_MISMATCH');
-  }
-  if (envelope != null) {
-    if (envelope.farmId !== recommendation.farmId) {
+  try {
+    if (trace.farmId !== recommendation.farmId) {
       step5CrossEntityLinkage = false;
-      failures.push('STEP5_ENVELOPE_FARM_ID_MISMATCH');
+      failures.push('STEP5_TRACE_FARM_ID_MISMATCH');
     }
-    if (trace.weatherIngestionEnvelopeHash !== envelope.envelopeHash) {
+    if (trace.recommendationId !== recommendation.id) {
       step5CrossEntityLinkage = false;
-      failures.push('STEP5_TRACE_ENVELOPE_HASH_LINK_MISMATCH');
+      failures.push('STEP5_TRACE_RECOMMENDATION_ID_MISMATCH');
     }
-    if (trace.actualModelId !== envelope.actualModelId) {
+    if (trace.inputSnapshotHash !== recommendation.inputSnapshotHash) {
       step5CrossEntityLinkage = false;
-      failures.push('STEP5_TRACE_ACTUAL_MODEL_MISMATCH');
+      failures.push('STEP5_TRACE_INPUT_SNAPSHOT_HASH_MISMATCH');
     }
-    if (trace.modelInitializationTimeUtc !== envelope.modelInitializationTimeUtc) {
+    if (trace.engineVersion !== recommendation.engineVersion) {
       step5CrossEntityLinkage = false;
-      failures.push('STEP5_TRACE_MODEL_INIT_MISMATCH');
+      failures.push('STEP5_TRACE_ENGINE_VERSION_MISMATCH');
     }
-    if (trace.modelAttributionBasis !== envelope.modelAttributionBasis) {
+    if (trace.weatherSnapshotId !== recommendation.weatherSnapshotId) {
       step5CrossEntityLinkage = false;
-      failures.push('STEP5_TRACE_ATTRIBUTION_BASIS_MISMATCH');
-    }
-    if (!fallbackLineageEqual(trace.fallbackLineage, envelope.fallbackLineage)) {
-      step5CrossEntityLinkage = false;
-      failures.push('STEP5_TRACE_FALLBACK_LINEAGE_MISMATCH');
-    }
-    if (
-      recommendation.weatherSnapshotId !== null &&
-      envelope.weatherSnapshotId !== recommendation.weatherSnapshotId
-    ) {
-      step5CrossEntityLinkage = false;
-      failures.push('STEP5_ENVELOPE_SNAPSHOT_ID_MISMATCH');
-    }
-  }
-  if (weatherSnapshot != null) {
-    if (weatherSnapshot.farmId !== recommendation.farmId) {
-      step5CrossEntityLinkage = false;
-      failures.push('STEP5_SNAPSHOT_FARM_ID_MISMATCH');
-    }
-    if (weatherSnapshot.id !== recommendation.weatherSnapshotId) {
-      step5CrossEntityLinkage = false;
-      failures.push('STEP5_SNAPSHOT_ID_MISMATCH');
+      failures.push('STEP5_TRACE_WEATHER_SNAPSHOT_ID_MISMATCH');
     }
     if (envelope != null) {
-      if (weatherSnapshot.kind !== 'FORECAST') {
+      if (envelope.farmId !== recommendation.farmId) {
         step5CrossEntityLinkage = false;
-        failures.push('STEP5_SNAPSHOT_KIND_MISMATCH');
+        failures.push('STEP5_ENVELOPE_FARM_ID_MISMATCH');
       }
-      if (weatherSnapshot.origin !== envelope.origin) {
+      if (trace.weatherIngestionEnvelopeHash !== envelope.envelopeHash) {
         step5CrossEntityLinkage = false;
-        failures.push('STEP5_SNAPSHOT_ORIGIN_MISMATCH');
+        failures.push('STEP5_TRACE_ENVELOPE_HASH_LINK_MISMATCH');
       }
-      const expectedProvider =
-        envelope.actualModelId !== null
-          ? `${envelope.provider}:${envelope.actualModelId}`
-          : null;
-      if (expectedProvider === null || weatherSnapshot.provider !== expectedProvider) {
+      if (trace.actualModelId !== envelope.actualModelId) {
         step5CrossEntityLinkage = false;
-        failures.push('STEP5_SNAPSHOT_PROVIDER_MISMATCH');
+        failures.push('STEP5_TRACE_ACTUAL_MODEL_MISMATCH');
       }
-      if (envelope.weatherSnapshotId !== weatherSnapshot.id) {
+      if (trace.modelInitializationTimeUtc !== envelope.modelInitializationTimeUtc) {
         step5CrossEntityLinkage = false;
-        failures.push('STEP5_ENVELOPE_WEATHER_SNAPSHOT_ID_MISMATCH');
+        failures.push('STEP5_TRACE_MODEL_INIT_MISMATCH');
+      }
+      if (trace.modelAttributionBasis !== envelope.modelAttributionBasis) {
+        step5CrossEntityLinkage = false;
+        failures.push('STEP5_TRACE_ATTRIBUTION_BASIS_MISMATCH');
+      }
+      if (!fallbackLineageEqual(trace.fallbackLineage, envelope.fallbackLineage)) {
+        step5CrossEntityLinkage = false;
+        failures.push('STEP5_TRACE_FALLBACK_LINEAGE_MISMATCH');
+      }
+      if (
+        recommendation.weatherSnapshotId !== null &&
+        envelope.weatherSnapshotId !== recommendation.weatherSnapshotId
+      ) {
+        step5CrossEntityLinkage = false;
+        failures.push('STEP5_ENVELOPE_SNAPSHOT_ID_MISMATCH');
       }
     }
+    if (weatherSnapshot != null) {
+      if (weatherSnapshot.farmId !== recommendation.farmId) {
+        step5CrossEntityLinkage = false;
+        failures.push('STEP5_SNAPSHOT_FARM_ID_MISMATCH');
+      }
+      if (weatherSnapshot.id !== recommendation.weatherSnapshotId) {
+        step5CrossEntityLinkage = false;
+        failures.push('STEP5_SNAPSHOT_ID_MISMATCH');
+      }
+      if (envelope != null) {
+        if (weatherSnapshot.kind !== 'FORECAST') {
+          step5CrossEntityLinkage = false;
+          failures.push('STEP5_SNAPSHOT_KIND_MISMATCH');
+        }
+        if (weatherSnapshot.origin !== envelope.origin) {
+          step5CrossEntityLinkage = false;
+          failures.push('STEP5_SNAPSHOT_ORIGIN_MISMATCH');
+        }
+        const expectedProvider =
+          envelope.actualModelId !== null
+            ? `${envelope.provider}:${envelope.actualModelId}`
+            : null;
+        if (expectedProvider === null || weatherSnapshot.provider !== expectedProvider) {
+          step5CrossEntityLinkage = false;
+          failures.push('STEP5_SNAPSHOT_PROVIDER_MISMATCH');
+        }
+        if (envelope.weatherSnapshotId !== weatherSnapshot.id) {
+          step5CrossEntityLinkage = false;
+          failures.push('STEP5_ENVELOPE_WEATHER_SNAPSHOT_ID_MISMATCH');
+        }
+      }
+    }
+  } catch {
+    step5CrossEntityLinkage = false;
+    failures.push('STEP5_LINKAGE_INSPECTION_FAILED');
   }
 
-  // Step 6: Deterministic full-field projector re-execution parity (F-07, N-04)
-  // NEVER derive expected projector inputs from the untrusted weatherSnapshot being verified.
+  // Step 6: Deterministic full-field projector re-execution parity (F-07, N-04, D-04, D-05, D-07, NEW-02)
+  // NEVER derive expected projector inputs from untrusted weatherSnapshot or unhashed recommendation.evaluatedAtUtc.
   let step6ProjectorParity: boolean | 'SKIPPED' | 'UNVERIFIABLE' = 'SKIPPED';
   if (envelope != null && weatherSnapshot != null) {
-    const unverifiableReasons: string[] = [];
-    const evalAt = input.reprojectEvaluatedAtUtc ?? recommendation.evaluatedAtUtc;
-
-    if (input.reprojectFromCache === undefined) {
-      unverifiableReasons.push('STEP6_UNVERIFIABLE_MISSING_REPROJECT_FROM_CACHE');
-    } else if (typeof input.reprojectFromCache !== 'boolean') {
-      unverifiableReasons.push('STEP6_INVALID_REPROJECT_FROM_CACHE');
-    }
-
-    const needsForecastSourceMethod =
-      envelope.precipitationSummary !== null ||
-      envelope.precipitation48hSummary !== null ||
-      weatherSnapshot.forecastRainfall.length > 0;
-    if (input.reprojectForecastRainfallSourceMethod === undefined) {
-      if (needsForecastSourceMethod) {
-        unverifiableReasons.push(
-          'STEP6_UNVERIFIABLE_MISSING_REPROJECT_FORECAST_RAINFALL_SOURCE_METHOD'
-        );
-      }
-    } else if (
-      !RainfallSourceMethodSchema.safeParse(input.reprojectForecastRainfallSourceMethod)
-        .success
-    ) {
-      unverifiableReasons.push('STEP6_INVALID_REPROJECT_FORECAST_RAINFALL_SOURCE_METHOD');
-    }
-
-    if (unverifiableReasons.length > 0) {
-      step6ProjectorParity = 'UNVERIFIABLE';
-      failures.push(...unverifiableReasons);
-    } else {
-      const replayProj = projectEnvelopeToWeatherSnapshot({
-        envelope,
-        snapshotId: weatherSnapshot.id,
-        evaluatedAtUtc: evalAt,
-        freshnessPolicy: input.reprojectFreshnessPolicy,
-        forecastRainfallSourceMethod: input.reprojectForecastRainfallSourceMethod,
-        fromCache: input.reprojectFromCache,
-        targetWindowStartUtc: input.reprojectTargetWindowStartUtc,
-        targetWindowEndUtc: input.reprojectTargetWindowEndUtc,
-      });
-      if (!replayProj.ok) {
-        step6ProjectorParity = false;
-        failures.push(`STEP6_REPROJECTION_REJECTED:${replayProj.reasons.join(',')}`);
+    const shapeFailures: string[] = [];
+    try {
+      if (!isPlainRecord(weatherSnapshot)) {
+        shapeFailures.push('STEP6_INVALID_WEATHER_SNAPSHOT_SHAPE');
       } else {
-      const rp = replayProj.snapshot;
-      const step6Mismatches: string[] = [];
-      const cmp = (field: string, expected: unknown, actual: unknown): void => {
-        if (expected !== actual) step6Mismatches.push(field);
-      };
-
-      cmp('id', rp.id, weatherSnapshot.id);
-      cmp('farmId', rp.farmId, weatherSnapshot.farmId);
-      cmp('kind', rp.kind, weatherSnapshot.kind);
-      cmp('origin', rp.origin, weatherSnapshot.origin);
-      cmp('collectionMethod', rp.collectionMethod, weatherSnapshot.collectionMethod);
-      cmp('validationState', rp.validationState, weatherSnapshot.validationState);
-      cmp(
-        'sensorCalibration.applicability',
-        rp.sensorCalibration.applicability,
-        weatherSnapshot.sensorCalibration.applicability
-      );
-      cmp('provider', rp.provider, weatherSnapshot.provider);
-      cmp('stationOrGridRef', rp.stationOrGridRef, weatherSnapshot.stationOrGridRef);
-      cmp('issuedAtUtc', rp.issuedAtUtc, weatherSnapshot.issuedAtUtc);
-      cmp('validFromUtc', rp.validFromUtc, weatherSnapshot.validFromUtc);
-      cmp('validToUtc', rp.validToUtc, weatherSnapshot.validToUtc);
-      cmp('horizonHours', rp.horizonHours, weatherSnapshot.horizonHours);
-      cmp('tempMeanC', rp.tempMeanC, weatherSnapshot.tempMeanC);
-      cmp('tempMinC', rp.tempMinC, weatherSnapshot.tempMinC);
-      cmp('tempMaxC', rp.tempMaxC, weatherSnapshot.tempMaxC);
-      cmp('humidityPct', rp.humidityPct, weatherSnapshot.humidityPct);
-      cmp('windSpeedKmh', rp.windSpeedKmh, weatherSnapshot.windSpeedKmh);
-      cmp('raMJm2Day', rp.raMJm2Day, weatherSnapshot.raMJm2Day);
-      cmp('rsMJm2Day', rp.rsMJm2Day, weatherSnapshot.rsMJm2Day);
-      cmp('etoMethod', rp.etoMethod, weatherSnapshot.etoMethod);
-
-      // Freshness sub-object (all 6 fields)
-      cmp('freshness.state', rp.freshness.state, weatherSnapshot.freshness.state);
-      cmp(
-        'freshness.observedAtUtc',
-        rp.freshness.observedAtUtc,
-        weatherSnapshot.freshness.observedAtUtc
-      );
-      cmp(
-        'freshness.evaluatedAtUtc',
-        rp.freshness.evaluatedAtUtc,
-        weatherSnapshot.freshness.evaluatedAtUtc
-      );
-      cmp(
-        'freshness.ageSeconds',
-        rp.freshness.ageSeconds,
-        weatherSnapshot.freshness.ageSeconds
-      );
-      cmp(
-        'freshness.maxAgeSeconds',
-        rp.freshness.maxAgeSeconds,
-        weatherSnapshot.freshness.maxAgeSeconds
-      );
-      cmp(
-        'freshness.timezoneCertainty',
-        rp.freshness.timezoneCertainty,
-        weatherSnapshot.freshness.timezoneCertainty
-      );
-
-      // Cache metadata sub-object (all 4 fields)
-      cmp(
-        'cacheMetadata.fetchedAtUtc',
-        rp.cacheMetadata.fetchedAtUtc,
-        weatherSnapshot.cacheMetadata.fetchedAtUtc
-      );
-      cmp(
-        'cacheMetadata.expiresAtUtc',
-        rp.cacheMetadata.expiresAtUtc,
-        weatherSnapshot.cacheMetadata.expiresAtUtc
-      );
-      cmp(
-        'cacheMetadata.fromCache',
-        rp.cacheMetadata.fromCache,
-        weatherSnapshot.cacheMetadata.fromCache
-      );
-      cmp(
-        'cacheMetadata.providerRequestId',
-        rp.cacheMetadata.providerRequestId,
-        weatherSnapshot.cacheMetadata.providerRequestId
-      );
-
-      if (!rainfallArraysEqual(rp.observedRainfall, weatherSnapshot.observedRainfall)) {
-        step6Mismatches.push('observedRainfall');
+        if (!isValidRainfallWindowArray(weatherSnapshot.forecastRainfall)) {
+          shapeFailures.push('STEP6_INVALID_WEATHER_SNAPSHOT_FORECAST_RAINFALL');
+        }
+        if (!isValidRainfallWindowArray(weatherSnapshot.observedRainfall)) {
+          shapeFailures.push('STEP6_INVALID_WEATHER_SNAPSHOT_OBSERVED_RAINFALL');
+        }
+        if (!isPlainRecord(weatherSnapshot.freshness)) {
+          shapeFailures.push('STEP6_INVALID_WEATHER_SNAPSHOT_FRESHNESS');
+        }
+        if (!isPlainRecord(weatherSnapshot.cacheMetadata)) {
+          shapeFailures.push('STEP6_INVALID_WEATHER_SNAPSHOT_CACHE_METADATA');
+        }
+        if (!isPlainRecord(weatherSnapshot.sensorCalibration)) {
+          shapeFailures.push('STEP6_INVALID_WEATHER_SNAPSHOT_SENSOR_CALIBRATION');
+        }
       }
-      if (!rainfallArraysEqual(rp.forecastRainfall, weatherSnapshot.forecastRainfall)) {
-        step6Mismatches.push('forecastRainfall');
+    } catch {
+      shapeFailures.push('STEP6_WEATHER_SNAPSHOT_INSPECTION_FAILED');
+    }
+
+    if (shapeFailures.length > 0) {
+      step6ProjectorParity = false;
+      failures.push(...shapeFailures);
+    } else {
+      const unverifiableReasons: string[] = [];
+
+      if (input.reprojectEvaluatedAtUtc === undefined) {
+        unverifiableReasons.push('STEP6_UNVERIFIABLE_MISSING_REPROJECT_EVALUATED_AT_UTC');
+      } else if (
+        typeof input.reprojectEvaluatedAtUtc !== 'string' ||
+        parseStrictUtcMs(input.reprojectEvaluatedAtUtc) === null
+      ) {
+        unverifiableReasons.push('STEP6_INVALID_REPROJECT_EVALUATED_AT_UTC');
       }
 
-      step6ProjectorParity = step6Mismatches.length === 0;
-      if (step6Mismatches.length > 0) {
-        failures.push(
-          `STEP6_PROJECTED_SNAPSHOT_PARITY_MISMATCH:${step6Mismatches.join(',')}`
-        );
+      if (input.reprojectFromCache === undefined) {
+        unverifiableReasons.push('STEP6_UNVERIFIABLE_MISSING_REPROJECT_FROM_CACHE');
+      } else if (typeof input.reprojectFromCache !== 'boolean') {
+        unverifiableReasons.push('STEP6_INVALID_REPROJECT_FROM_CACHE');
       }
+
+      const needsForecastSourceMethod = envelopeProjectsForecastRainfall(envelope);
+      if (input.reprojectForecastRainfallSourceMethod === undefined) {
+        if (needsForecastSourceMethod) {
+          unverifiableReasons.push(
+            'STEP6_UNVERIFIABLE_MISSING_REPROJECT_FORECAST_RAINFALL_SOURCE_METHOD'
+          );
+        }
+      } else if (
+        !RainfallSourceMethodSchema.safeParse(input.reprojectForecastRainfallSourceMethod)
+          .success
+      ) {
+        unverifiableReasons.push('STEP6_INVALID_REPROJECT_FORECAST_RAINFALL_SOURCE_METHOD');
+      }
+
+      if (unverifiableReasons.length > 0) {
+        step6ProjectorParity = 'UNVERIFIABLE';
+        failures.push(...unverifiableReasons);
+      } else {
+        try {
+          const evalAt = input.reprojectEvaluatedAtUtc as string;
+          const replayProj = projectEnvelopeToWeatherSnapshot({
+            envelope,
+            snapshotId: weatherSnapshot.id,
+            evaluatedAtUtc: evalAt,
+            freshnessPolicy: input.reprojectFreshnessPolicy,
+            forecastRainfallSourceMethod: input.reprojectForecastRainfallSourceMethod,
+            fromCache: input.reprojectFromCache,
+            targetWindowStartUtc: input.reprojectTargetWindowStartUtc,
+            targetWindowEndUtc: input.reprojectTargetWindowEndUtc,
+          });
+          if (!replayProj.ok) {
+            step6ProjectorParity = false;
+            failures.push(`STEP6_REPROJECTION_REJECTED:${replayProj.reasons.join(',')}`);
+          } else {
+            const rp = replayProj.snapshot;
+            const step6Mismatches: string[] = [];
+            const cmp = (field: string, expected: unknown, actual: unknown): void => {
+              if (expected !== actual) step6Mismatches.push(field);
+            };
+
+            cmp('id', rp.id, weatherSnapshot.id);
+            cmp('farmId', rp.farmId, weatherSnapshot.farmId);
+            cmp('kind', rp.kind, weatherSnapshot.kind);
+            cmp('origin', rp.origin, weatherSnapshot.origin);
+            cmp('collectionMethod', rp.collectionMethod, weatherSnapshot.collectionMethod);
+            cmp('validationState', rp.validationState, weatherSnapshot.validationState);
+            cmp(
+              'sensorCalibration.applicability',
+              rp.sensorCalibration.applicability,
+              weatherSnapshot.sensorCalibration.applicability
+            );
+            cmp('provider', rp.provider, weatherSnapshot.provider);
+            cmp('stationOrGridRef', rp.stationOrGridRef, weatherSnapshot.stationOrGridRef);
+            cmp('issuedAtUtc', rp.issuedAtUtc, weatherSnapshot.issuedAtUtc);
+            cmp('validFromUtc', rp.validFromUtc, weatherSnapshot.validFromUtc);
+            cmp('validToUtc', rp.validToUtc, weatherSnapshot.validToUtc);
+            cmp('horizonHours', rp.horizonHours, weatherSnapshot.horizonHours);
+            cmp('tempMeanC', rp.tempMeanC, weatherSnapshot.tempMeanC);
+            cmp('tempMinC', rp.tempMinC, weatherSnapshot.tempMinC);
+            cmp('tempMaxC', rp.tempMaxC, weatherSnapshot.tempMaxC);
+            cmp('humidityPct', rp.humidityPct, weatherSnapshot.humidityPct);
+            cmp('windSpeedKmh', rp.windSpeedKmh, weatherSnapshot.windSpeedKmh);
+            cmp('raMJm2Day', rp.raMJm2Day, weatherSnapshot.raMJm2Day);
+            cmp('rsMJm2Day', rp.rsMJm2Day, weatherSnapshot.rsMJm2Day);
+            cmp('etoMethod', rp.etoMethod, weatherSnapshot.etoMethod);
+
+            // Freshness sub-object (all 6 fields)
+            cmp('freshness.state', rp.freshness.state, weatherSnapshot.freshness.state);
+            cmp(
+              'freshness.observedAtUtc',
+              rp.freshness.observedAtUtc,
+              weatherSnapshot.freshness.observedAtUtc
+            );
+            cmp(
+              'freshness.evaluatedAtUtc',
+              rp.freshness.evaluatedAtUtc,
+              weatherSnapshot.freshness.evaluatedAtUtc
+            );
+            cmp(
+              'freshness.ageSeconds',
+              rp.freshness.ageSeconds,
+              weatherSnapshot.freshness.ageSeconds
+            );
+            cmp(
+              'freshness.maxAgeSeconds',
+              rp.freshness.maxAgeSeconds,
+              weatherSnapshot.freshness.maxAgeSeconds
+            );
+            cmp(
+              'freshness.timezoneCertainty',
+              rp.freshness.timezoneCertainty,
+              weatherSnapshot.freshness.timezoneCertainty
+            );
+
+            // Cache metadata sub-object (all 4 fields)
+            cmp(
+              'cacheMetadata.fetchedAtUtc',
+              rp.cacheMetadata.fetchedAtUtc,
+              weatherSnapshot.cacheMetadata.fetchedAtUtc
+            );
+            cmp(
+              'cacheMetadata.expiresAtUtc',
+              rp.cacheMetadata.expiresAtUtc,
+              weatherSnapshot.cacheMetadata.expiresAtUtc
+            );
+            cmp(
+              'cacheMetadata.fromCache',
+              rp.cacheMetadata.fromCache,
+              weatherSnapshot.cacheMetadata.fromCache
+            );
+            cmp(
+              'cacheMetadata.providerRequestId',
+              rp.cacheMetadata.providerRequestId,
+              weatherSnapshot.cacheMetadata.providerRequestId
+            );
+
+            if (!rainfallArraysEqual(rp.observedRainfall, weatherSnapshot.observedRainfall)) {
+              step6Mismatches.push('observedRainfall');
+            }
+            if (!rainfallArraysEqual(rp.forecastRainfall, weatherSnapshot.forecastRainfall)) {
+              step6Mismatches.push('forecastRainfall');
+            }
+
+            let crossCheckFailed = false;
+            if (recommendation.evaluatedAtUtc !== evalAt) {
+              crossCheckFailed = true;
+              failures.push('STEP6_RECOMMENDATION_EVALUATED_AT_MISMATCH');
+            }
+            if (
+              !weatherFreshnessMetricsMatchTrace(
+                replayProj.observedFreshnessMetrics,
+                trace.observedFreshnessMetrics
+              )
+            ) {
+              crossCheckFailed = true;
+              failures.push('STEP6_TRACE_FRESHNESS_METRICS_MISMATCH');
+            }
+
+            if (step6Mismatches.length > 0) {
+              failures.push(
+                `STEP6_PROJECTED_SNAPSHOT_PARITY_MISMATCH:${step6Mismatches.join(',')}`
+              );
+            }
+            step6ProjectorParity = step6Mismatches.length === 0 && !crossCheckFailed;
+          }
+        } catch {
+          step6ProjectorParity = false;
+          failures.push('STEP6_WEATHER_SNAPSHOT_INSPECTION_FAILED');
+        }
       }
     }
   }

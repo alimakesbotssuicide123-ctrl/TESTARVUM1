@@ -112,18 +112,53 @@ function inferSlotStepHours(envelope: WeatherIngestionEnvelope): number | null {
 export function projectEnvelopeToWeatherSnapshot(
   input: ProjectEnvelopeInput
 ): ProjectEnvelopeResult {
-  const rawEnvelope = input.envelope;
-  if (rawEnvelope === null || typeof rawEnvelope !== 'object' || Array.isArray(rawEnvelope)) {
+  let envelope: WeatherIngestionEnvelope;
+  try {
+    const rawEnvelope: unknown = input?.envelope;
+    if (rawEnvelope === null || typeof rawEnvelope !== 'object' || Array.isArray(rawEnvelope)) {
+      return {
+        ok: false,
+        reasons: ['ENVELOPE_SCHEMA_INVALID:root:Expected WeatherIngestionEnvelope object.'],
+        projectorVersion: PROJECTOR_VERSION,
+      };
+    }
+
+    // D-01 & NEW-02: Validate full schema, cross-field invariants, and canonical hash FIRST
+    // inside an exception boundary so hostile getters or Proxy traps return structured rejection.
+    const envelopeCheck = WeatherIngestionEnvelopeSchema.safeParse(rawEnvelope);
+    if (!envelopeCheck.success) {
+      const schemaReasons: string[] = [];
+      for (const issue of envelopeCheck.error.issues) {
+        if (
+          issue.path.length === 1 &&
+          issue.path[0] === 'envelopeHash' &&
+          issue.message.includes('does not match')
+        ) {
+          schemaReasons.push('ENVELOPE_HASH_MISMATCH');
+        } else {
+          schemaReasons.push(
+            `ENVELOPE_SCHEMA_INVALID:${issue.path.join('.')}:${issue.message}`
+          );
+        }
+      }
+      return {
+        ok: false,
+        reasons: Array.from(new Set(schemaReasons)),
+        projectorVersion: PROJECTOR_VERSION,
+      };
+    }
+
+    // D-02: Bind solely to parsed, decoupled envelopeCheck.data (never read rawEnvelope again).
+    envelope = envelopeCheck.data;
+  } catch (err) {
     return {
       ok: false,
-      reasons: ['ENVELOPE_SCHEMA_INVALID:root:Expected WeatherIngestionEnvelope object.'],
+      reasons: [
+        `ENVELOPE_INSPECTION_FAILED:${err instanceof Error ? err.message : String(err)}`,
+      ],
       projectorVersion: PROJECTOR_VERSION,
     };
   }
-
-  // N-03: Fully validate the envelope schema, cross-field invariants, and canonical hash.
-  const envelopeCheck = WeatherIngestionEnvelopeSchema.safeParse(rawEnvelope);
-  const envelope = rawEnvelope;
   const reasons: string[] = [];
 
   if (envelope.envelopePurpose !== 'ADVISORY_CANDIDATE') {
@@ -135,17 +170,16 @@ export function projectEnvelopeToWeatherSnapshot(
   if (envelope.isMultiModelBlended !== false) {
     reasons.push('MULTI_MODEL_BLENDED_OR_UNKNOWN_NOT_PROJECTABLE');
   }
-  if (typeof envelope.requestedModelId !== 'string' || !isModelAdvisoryEligible(envelope.requestedModelId)) {
-    reasons.push(`REQUESTED_MODEL_${String(envelope.requestedModelId)}_NOT_ADVISORY_ELIGIBLE`);
+  if (!isModelAdvisoryEligible(envelope.requestedModelId)) {
+    reasons.push(`REQUESTED_MODEL_${envelope.requestedModelId}_NOT_ADVISORY_ELIGIBLE`);
   }
   if (envelope.actualModelId === null) {
     reasons.push('ACTUAL_MODEL_ID_MISSING');
-  } else if (typeof envelope.actualModelId !== 'string' || !isModelAdvisoryEligible(envelope.actualModelId)) {
-    reasons.push(`MODEL_${String(envelope.actualModelId)}_NOT_ADVISORY_ELIGIBLE`);
+  } else if (!isModelAdvisoryEligible(envelope.actualModelId)) {
+    reasons.push(`MODEL_${envelope.actualModelId}_NOT_ADVISORY_ELIGIBLE`);
   }
   if (
-    typeof envelope.requestedModelId === 'string' &&
-    typeof envelope.actualModelId === 'string' &&
+    envelope.actualModelId !== null &&
     envelope.actualModelId !== envelope.requestedModelId
   ) {
     reasons.push(
@@ -197,6 +231,98 @@ export function projectEnvelopeToWeatherSnapshot(
     reasons.push(`INVALID_RAIN_48H_UNIT:${envelope.rain48hSummary.unit}`);
   }
 
+  // NEW-01: Fail closed if populated core meteorological fields lack exact SI/contract units.
+  if (envelope.coreSummary !== null) {
+    const cs = envelope.coreSummary;
+    const rawTempUnit = Object.prototype.hasOwnProperty.call(
+      envelope.originalUnits,
+      'hourly.temperature_2m'
+    )
+      ? envelope.originalUnits['hourly.temperature_2m']
+      : undefined;
+    if (cs.tempMeanC !== null || cs.tempMinC !== null || cs.tempMaxC !== null) {
+      if (typeof rawTempUnit !== 'string' || rawTempUnit.trim().length === 0) {
+        reasons.push('MISSING_TEMPERATURE_2M_UNIT');
+      } else if (rawTempUnit !== '°C') {
+        reasons.push(`INVALID_TEMPERATURE_2M_UNIT:${rawTempUnit}`);
+      }
+    }
+
+    const rawRhUnit = Object.prototype.hasOwnProperty.call(
+      envelope.originalUnits,
+      'hourly.relative_humidity_2m'
+    )
+      ? envelope.originalUnits['hourly.relative_humidity_2m']
+      : undefined;
+    if (cs.humidityPct !== null) {
+      if (typeof rawRhUnit !== 'string' || rawRhUnit.trim().length === 0) {
+        reasons.push('MISSING_RELATIVE_HUMIDITY_2M_UNIT');
+      } else if (rawRhUnit !== '%') {
+        reasons.push(`INVALID_RELATIVE_HUMIDITY_2M_UNIT:${rawRhUnit}`);
+      }
+    }
+
+    const rawWindUnit = Object.prototype.hasOwnProperty.call(
+      envelope.originalUnits,
+      'hourly.wind_speed_10m'
+    )
+      ? envelope.originalUnits['hourly.wind_speed_10m']
+      : undefined;
+    if (cs.windSpeedKmh !== null) {
+      if (typeof rawWindUnit !== 'string' || rawWindUnit.trim().length === 0) {
+        reasons.push('MISSING_WIND_SPEED_10M_UNIT');
+      } else if (rawWindUnit !== 'km/h') {
+        reasons.push(`INVALID_WIND_SPEED_10M_UNIT:${rawWindUnit}`);
+      }
+    }
+  }
+
+  // NEW-01: Fail closed if populated core meteorological fields lack exact SI/contract units.
+  if (envelope.coreSummary !== null) {
+    const cs = envelope.coreSummary;
+    const rawTempUnit = Object.prototype.hasOwnProperty.call(
+      envelope.originalUnits,
+      'hourly.temperature_2m'
+    )
+      ? envelope.originalUnits['hourly.temperature_2m']
+      : undefined;
+    if (cs.tempMeanC !== null || cs.tempMinC !== null || cs.tempMaxC !== null) {
+      if (typeof rawTempUnit !== 'string' || rawTempUnit.trim().length === 0) {
+        reasons.push('MISSING_TEMPERATURE_2M_UNIT');
+      } else if (rawTempUnit !== '°C') {
+        reasons.push(`INVALID_TEMPERATURE_2M_UNIT:${rawTempUnit}`);
+      }
+    }
+
+    const rawRhUnit = Object.prototype.hasOwnProperty.call(
+      envelope.originalUnits,
+      'hourly.relative_humidity_2m'
+    )
+      ? envelope.originalUnits['hourly.relative_humidity_2m']
+      : undefined;
+    if (cs.humidityPct !== null) {
+      if (typeof rawRhUnit !== 'string' || rawRhUnit.trim().length === 0) {
+        reasons.push('MISSING_RELATIVE_HUMIDITY_2M_UNIT');
+      } else if (rawRhUnit !== '%') {
+        reasons.push(`INVALID_RELATIVE_HUMIDITY_2M_UNIT:${rawRhUnit}`);
+      }
+    }
+
+    const rawWindUnit = Object.prototype.hasOwnProperty.call(
+      envelope.originalUnits,
+      'hourly.wind_speed_10m'
+    )
+      ? envelope.originalUnits['hourly.wind_speed_10m']
+      : undefined;
+    if (cs.windSpeedKmh !== null) {
+      if (typeof rawWindUnit !== 'string' || rawWindUnit.trim().length === 0) {
+        reasons.push('MISSING_WIND_SPEED_10M_UNIT');
+      } else if (rawWindUnit !== 'km/h') {
+        reasons.push(`INVALID_WIND_SPEED_10M_UNIT:${rawWindUnit}`);
+      }
+    }
+  }
+
   let actualSpanHours: number | null = null;
   if (envelope.validFromUtc === null || envelope.validToUtc === null) {
     reasons.push('ENVELOPE_MISSING_VALID_WINDOW');
@@ -231,31 +357,9 @@ export function projectEnvelopeToWeatherSnapshot(
     }
   }
 
-  if (!envelopeCheck.success) {
-    for (const issue of envelopeCheck.error.issues) {
-      if (
-        issue.path.length === 1 &&
-        issue.path[0] === 'envelopeHash' &&
-        issue.message.includes('does not match')
-      ) {
-        reasons.push('ENVELOPE_HASH_MISMATCH');
-      } else {
-        reasons.push(
-          `ENVELOPE_SCHEMA_INVALID:${issue.path.join('.')}:${issue.message}`
-        );
-      }
-    }
-    return {
-      ok: false,
-      reasons: Array.from(new Set(reasons)),
-      projectorVersion: PROJECTOR_VERSION,
-    };
-  }
-
-  const validEnvelope = envelopeCheck.data;
   try {
-    const expectedEnvelopeHash = computeEnvelopeHash(validEnvelope);
-    if (validEnvelope.envelopeHash !== expectedEnvelopeHash) {
+    const expectedEnvelopeHash = computeEnvelopeHash(envelope);
+    if (envelope.envelopeHash !== expectedEnvelopeHash) {
       reasons.push('ENVELOPE_HASH_MISMATCH');
     }
   } catch {

@@ -2040,7 +2040,8 @@ describe('26. Prompt 08E (N-01): 48h precipitation & rain errors consistently bl
     });
     const negRes = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(negRain)) });
     assert.equal(negRes.envelope.rainSummary?.totalMmOrNull, null);
-    assert.ok(negRes.blockedReasons.includes('NEGATIVE_PRECIPITATION_VALUE'));
+    assert.ok(negRes.blockedReasons.includes('NEGATIVE_RAIN_VALUE'));
+    assert.equal(negRes.blockedReasons.includes('NEGATIVE_PRECIPITATION_VALUE'), false);
     assert.equal(negRes.projectionEligible, false);
 
     const allMalRain = buildEcmwfIfsPayload({ hours: 48 });
@@ -2048,7 +2049,8 @@ describe('26. Prompt 08E (N-01): 48h precipitation & rain errors consistently bl
     const malRes = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(allMalRain)) });
     assert.equal(malRes.envelope.rainSummary?.nonNullCount, 0);
     assert.equal(malRes.envelope.rainSummary?.totalMmOrNull, null);
-    assert.ok(malRes.blockedReasons.includes('MALFORMED_PRECIPITATION_VALUE'));
+    assert.ok(malRes.blockedReasons.includes('MALFORMED_RAIN_VALUE'));
+    assert.equal(malRes.blockedReasons.includes('MALFORMED_PRECIPITATION_VALUE'), false);
     assert.equal(malRes.projectionEligible, false);
   });
 
@@ -2060,7 +2062,8 @@ describe('26. Prompt 08E (N-01): 48h precipitation & rain errors consistently bl
     const negRes = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(negLateRain)) });
     assert.equal(negRes.envelope.rainSummary?.totalMmOrNull, 0);
     assert.equal(negRes.envelope.rain48hSummary?.totalMmOrNull, null);
-    assert.ok(negRes.blockedReasons.includes('NEGATIVE_PRECIPITATION_VALUE'));
+    assert.ok(negRes.blockedReasons.includes('NEGATIVE_RAIN_VALUE'));
+    assert.equal(negRes.blockedReasons.includes('NEGATIVE_PRECIPITATION_VALUE'), false);
     assert.equal(negRes.projectionEligible, false);
 
     const malLateRain = buildEcmwfIfsPayload({ hours: 48 });
@@ -2069,7 +2072,8 @@ describe('26. Prompt 08E (N-01): 48h precipitation & rain errors consistently bl
     const malRes = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(malLateRain)) });
     assert.equal(malRes.envelope.rainSummary?.totalMmOrNull, 0);
     assert.equal(malRes.envelope.rain48hSummary?.totalMmOrNull, null);
-    assert.ok(malRes.blockedReasons.includes('MALFORMED_PRECIPITATION_VALUE'));
+    assert.ok(malRes.blockedReasons.includes('MALFORMED_RAIN_VALUE'));
+    assert.equal(malRes.blockedReasons.includes('MALFORMED_PRECIPITATION_VALUE'), false);
     assert.equal(malRes.projectionEligible, false);
   });
 
@@ -2333,16 +2337,62 @@ describe('29. Prompt 08E (N-04 & N-07): replay Step 6 never trusts weatherSnapsh
       assert.equal(proj.ok, true);
       if (!proj.ok) return;
 
+      const reading =
+        origin === 'REAL'
+          ? makeRealReading()
+          : makeRealReading({
+              id: 'rdg-demo-n04',
+              calibrationId: 'cal-demo-n04',
+              deviceRef: null,
+              sensorRef: 'sim-probe-01',
+              idempotencyKey: null,
+              provenance: {
+                origin: 'DEMO',
+                collectionMethod: 'DERIVED',
+                validationState: 'UNVALIDATED',
+                sensorCalibration: {
+                  applicability: 'APPLICABLE',
+                  status: 'DEMO_REFERENCE',
+                  calibrationId: 'cal-demo-n04',
+                  orientation: 'DRY_GT_WET',
+                  referenceSource: 'DEFAULT_PLACEHOLDER',
+                },
+                freshness: {
+                  state: 'UNKNOWN',
+                  observedAtUtc: '2026-12-29T13:55:00.000Z',
+                  evaluatedAtUtc: T_EVAL_UTC,
+                  ageSeconds: 300,
+                  maxAgeSeconds: null,
+                  timezoneCertainty: 'UTC_EXACT',
+                },
+                diagnostics: {
+                  availability: 'PRESENT',
+                  faults: [],
+                  detail: null,
+                  hardwareFaultRuleId: null,
+                },
+                sourceInputs: [],
+              },
+            });
+
       const bridge = evaluateFieldDecisionThroughBridge({
         recommendationId: `rec-n04-${origin.toLowerCase()}`,
         farm: makeTestFarm(),
         field: makeTestField(),
-        reading: makeRealReading(),
-        calibration: makeRealCalibration(),
+        reading,
+        calibration: origin === 'REAL' ? makeRealCalibration() : null,
         weather: proj.snapshot,
         evaluatedAtUtc: T_EVAL_UTC,
         context: origin === 'REAL' ? 'REAL_ADVISORY' : 'SIMULATED_DEMO',
       });
+      if (origin === 'DEMO') {
+        assert.equal(bridge.record.inputSnapshot.origin, 'DEMO');
+        assert.equal(bridge.record.inputSnapshot.validationState, 'UNVALIDATED');
+        assert.equal(bridge.record.inputSnapshot.sensorCalibrationStatus, 'DEMO_REFERENCE');
+      } else {
+        assert.equal(bridge.record.inputSnapshot.origin, 'REAL');
+        assert.equal(bridge.record.inputSnapshot.validationState, 'VALIDATED');
+      }
       const trace = buildRecommendationEvaluationTrace({
         id: `trc-n04-${origin.toLowerCase()}`,
         bridgeOutput: bridge,
@@ -2365,8 +2415,9 @@ describe('29. Prompt 08E (N-04 & N-07): replay Step 6 never trusts weatherSnapsh
       });
       assert.equal(okRes.ok, true);
       assert.equal(okRes.steps.step6ProjectorParity, true);
+      assert.deepEqual(okRes.failures, []);
 
-      // Tampered fromCache caught
+      // Tampered fromCache caught with exact mismatch field
       const badCache = verifyRecommendationReplay({
         recommendation: bridge.record,
         trace,
@@ -2383,8 +2434,11 @@ describe('29. Prompt 08E (N-04 & N-07): replay Step 6 never trusts weatherSnapsh
       });
       assert.equal(badCache.ok, false);
       assert.equal(badCache.steps.step6ProjectorParity, false);
+      assert.ok(
+        badCache.failures.includes('STEP6_PROJECTED_SNAPSHOT_PARITY_MISMATCH:cacheMetadata.fromCache')
+      );
 
-      // Tampered forecastRainfall sourceMethod caught
+      // Tampered forecastRainfall sourceMethod caught with exact mismatch field
       const badMethod = origin === 'REAL' ? 'GAUGE' : 'SIMULATED_PRESET';
       const badSource = verifyRecommendationReplay({
         recommendation: bridge.record,
@@ -2405,8 +2459,11 @@ describe('29. Prompt 08E (N-04 & N-07): replay Step 6 never trusts weatherSnapsh
       });
       assert.equal(badSource.ok, false);
       assert.equal(badSource.steps.step6ProjectorParity, false);
+      assert.ok(
+        badSource.failures.includes('STEP6_PROJECTED_SNAPSHOT_PARITY_MISMATCH:forecastRainfall')
+      );
 
-      // Both tampered simultaneously caught
+      // Both tampered simultaneously caught with both mismatch fields
       const badBoth = verifyRecommendationReplay({
         recommendation: bridge.record,
         trace,
@@ -2427,6 +2484,11 @@ describe('29. Prompt 08E (N-04 & N-07): replay Step 6 never trusts weatherSnapsh
       });
       assert.equal(badBoth.ok, false);
       assert.equal(badBoth.steps.step6ProjectorParity, false);
+      assert.ok(
+        badBoth.failures.includes(
+          'STEP6_PROJECTED_SNAPSHOT_PARITY_MISMATCH:cacheMetadata.fromCache,forecastRainfall'
+        )
+      );
 
       // Omitting reprojectFromCache returns UNVERIFIABLE and ok=false
       const missingCache = verifyRecommendationReplay({
@@ -2463,7 +2525,7 @@ describe('29. Prompt 08E (N-04 & N-07): replay Step 6 never trusts weatherSnapsh
         )
       );
 
-      // Tampered freshness.evaluatedAtUtc is caught using recommendation.evaluatedAtUtc fallback
+      // Tampered freshness.evaluatedAtUtc is caught against independent reprojectEvaluatedAtUtc
       const badEval = verifyRecommendationReplay({
         recommendation: bridge.record,
         trace,
@@ -2477,11 +2539,100 @@ describe('29. Prompt 08E (N-04 & N-07): replay Step 6 never trusts weatherSnapsh
         },
         rawResponseBytes,
         rawMetaBytes,
+        reprojectEvaluatedAtUtc: T_EVAL_UTC,
         reprojectFromCache: false,
         reprojectForecastRainfallSourceMethod: 'GRIDDED_MODEL',
       });
       assert.equal(badEval.ok, false);
       assert.equal(badEval.steps.step6ProjectorParity, false);
+      assert.ok(
+        badEval.failures.includes(
+          'STEP6_PROJECTED_SNAPSHOT_PARITY_MISMATCH:freshness.evaluatedAtUtc'
+        )
+      );
+
+      // D-04: Coordinated +5m tampering of recommendation.evaluatedAtUtc + snapshot freshness
+      const shiftedEvalUtc = '2026-12-29T14:05:00.000Z';
+      const shiftedAgeSeconds = (proj.snapshot.freshness.ageSeconds ?? 0) + 300;
+      const jointTamperedRec = { ...bridge.record, evaluatedAtUtc: shiftedEvalUtc };
+      const jointTamperedSnap = {
+        ...proj.snapshot,
+        freshness: {
+          ...proj.snapshot.freshness,
+          evaluatedAtUtc: shiftedEvalUtc,
+          ageSeconds: shiftedAgeSeconds,
+        },
+      };
+
+      // (a) Omitted reprojectEvaluatedAtUtc must return UNVERIFIABLE (never fall back to unhashed recommendation.evaluatedAtUtc)
+      const d04Omitted = verifyRecommendationReplay({
+        recommendation: jointTamperedRec,
+        trace,
+        envelope: proj.linkedEnvelope,
+        weatherSnapshot: jointTamperedSnap,
+        rawResponseBytes,
+        rawMetaBytes,
+        reprojectFromCache: false,
+        reprojectForecastRainfallSourceMethod: 'GRIDDED_MODEL',
+      });
+      assert.equal(d04Omitted.ok, false);
+      assert.equal(d04Omitted.steps.step6ProjectorParity, 'UNVERIFIABLE');
+      assert.ok(
+        d04Omitted.failures.includes('STEP6_UNVERIFIABLE_MISSING_REPROJECT_EVALUATED_AT_UTC')
+      );
+
+      // (b) Passing shifted reprojectEvaluatedAtUtc is caught by hash-bound trace.observedFreshnessMetrics
+      const d04Shifted = verifyRecommendationReplay({
+        recommendation: jointTamperedRec,
+        trace,
+        envelope: proj.linkedEnvelope,
+        weatherSnapshot: jointTamperedSnap,
+        rawResponseBytes,
+        rawMetaBytes,
+        reprojectEvaluatedAtUtc: shiftedEvalUtc,
+        reprojectFromCache: false,
+        reprojectForecastRainfallSourceMethod: 'GRIDDED_MODEL',
+      });
+      assert.equal(d04Shifted.ok, false);
+      assert.equal(d04Shifted.steps.step6ProjectorParity, false);
+      assert.ok(d04Shifted.failures.includes('STEP6_TRACE_FRESHNESS_METRICS_MISMATCH'));
+
+      // (c) Passing original T_EVAL_UTC catches both recommendation.evaluatedAtUtc and snapshot freshness mismatches
+      const d04Original = verifyRecommendationReplay({
+        recommendation: jointTamperedRec,
+        trace,
+        envelope: proj.linkedEnvelope,
+        weatherSnapshot: jointTamperedSnap,
+        rawResponseBytes,
+        rawMetaBytes,
+        reprojectEvaluatedAtUtc: T_EVAL_UTC,
+        reprojectFromCache: false,
+        reprojectForecastRainfallSourceMethod: 'GRIDDED_MODEL',
+      });
+      assert.equal(d04Original.ok, false);
+      assert.equal(d04Original.steps.step6ProjectorParity, false);
+      assert.ok(d04Original.failures.includes('STEP6_RECOMMENDATION_EVALUATED_AT_MISMATCH'));
+      assert.ok(
+        d04Original.failures.includes(
+          'STEP6_PROJECTED_SNAPSHOT_PARITY_MISMATCH:freshness.evaluatedAtUtc,freshness.ageSeconds'
+        )
+      );
+
+      // (d) Invalid non-UTC reprojectEvaluatedAtUtc returns UNVERIFIABLE
+      const d04InvalidEval = verifyRecommendationReplay({
+        recommendation: bridge.record,
+        trace,
+        envelope: proj.linkedEnvelope,
+        weatherSnapshot: proj.snapshot,
+        rawResponseBytes,
+        rawMetaBytes,
+        reprojectEvaluatedAtUtc: 'not-a-utc-timestamp',
+        reprojectFromCache: false,
+        reprojectForecastRainfallSourceMethod: 'GRIDDED_MODEL',
+      });
+      assert.equal(d04InvalidEval.ok, false);
+      assert.equal(d04InvalidEval.steps.step6ProjectorParity, 'UNVERIFIABLE');
+      assert.ok(d04InvalidEval.failures.includes('STEP6_INVALID_REPROJECT_EVALUATED_AT_UTC'));
     }
 
     // N-07: weatherQuery rejects non-strict sinceValidToUtc
@@ -2493,5 +2644,1728 @@ describe('29. Prompt 08E (N-04 & N-07): replay Step 6 never trusts weatherSnapsh
   });
 });
 
+// =============================================================================
+// Prompt 08G — Adversarial Defect Remediation Regression Suites (D-01..D-08)
+// =============================================================================
 
+describe('30. Prompt 08G (D-01 & D-02): projector malformed-envelope safety and TOCTOU getter isolation', () => {
+  it('D-01: safely rejects null, undefined, primitives, arrays, and malformed nested envelopes without throwing or misleading duplicate reasons', () => {
+    const base = parseDefaultEcmwf().envelope;
+    const cases: Array<[string, unknown]> = [
+      ['null', null],
+      ['undefined', undefined],
+      ['number primitive', 42],
+      ['string primitive', 'not-an-envelope'],
+      ['array', []],
+      ['empty object', {}],
+      ['missing rainSummary', { ...base, rainSummary: undefined }],
+      ['missing precipitationSummary', { ...base, precipitationSummary: undefined }],
+      ['non-string validFromUtc', { ...base, validFromUtc: 123 }],
+      ['null precipitationSummary with bad coreSummary', { ...base, precipitationSummary: null, coreSummary: 'bad' }],
+    ];
+
+    for (const [label, malformed] of cases) {
+      const res = projectEnvelopeToWeatherSnapshot({
+        envelope: malformed as typeof base,
+        snapshotId: 'wx-d01-reject',
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(res.ok, false, `expected ok=false for ${label}`);
+      if (!res.ok) {
+        assert.ok(res.reasons.length > 0, `expected non-empty reasons for ${label}`);
+        assert.equal(
+          res.reasons.length,
+          new Set(res.reasons).size,
+          `expected deduplicated reasons for ${label}: ${res.reasons.join(' | ')}`
+        );
+        assert.ok(
+          res.reasons.every(
+            (r) => r === 'ENVELOPE_HASH_MISMATCH' || r.startsWith('ENVELOPE_SCHEMA_INVALID:')
+          ),
+          `unexpected non-schema reason for ${label}: ${res.reasons.join(' | ')}`
+        );
+      }
+    }
+  });
+
+  it('D-02: isolates projector solely to envelopeCheck.data when rawEnvelope has non-idempotent getters', () => {
+    const base = parseDefaultEcmwf().envelope;
+    let originReads = 0;
+    let precipReads = 0;
+
+    const poisonedEnvelope = { ...base } as typeof base;
+    Object.defineProperty(poisonedEnvelope, 'origin', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        originReads += 1;
+        // First read passes schema validation & hashing as REAL; later reads try to flip to DEMO
+        return originReads <= 2 ? 'REAL' : 'DEMO';
+      },
+    });
+    Object.defineProperty(poisonedEnvelope, 'precipitationSummary', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        precipReads += 1;
+        if (precipReads <= 2) return base.precipitationSummary;
+        return {
+          ...base.precipitationSummary!,
+          totalMmOrNull: 999.9,
+        };
+      },
+    });
+
+    const proj = projectEnvelopeToWeatherSnapshot({
+      envelope: poisonedEnvelope,
+      snapshotId: 'wx-d02-getter',
+      evaluatedAtUtc: T_EVAL_UTC,
+      fromCache: false,
+      forecastRainfallSourceMethod: 'GRIDDED_MODEL',
+    });
+    assert.equal(proj.ok, true);
+    if (proj.ok) {
+      assert.equal(proj.snapshot.origin, 'REAL');
+      assert.equal(
+        proj.snapshot.forecastRainfall[0]?.totalMm,
+        base.precipitationSummary?.totalMmOrNull
+      );
+      assert.equal(proj.linkedEnvelope.origin, 'REAL');
+      assert.equal(
+        proj.linkedEnvelope.precipitationSummary?.totalMmOrNull,
+        base.precipitationSummary?.totalMmOrNull
+      );
+      assert.equal(proj.linkedEnvelope.weatherSnapshotId, 'wx-d02-getter');
+      assert.equal(proj.linkedEnvelope.envelopeHash, computeEnvelopeHash(proj.linkedEnvelope));
+    }
+  });
+});
+
+describe('31. Prompt 08G (D-03): strict non-trimming raw unit validation and canonical hash parity', () => {
+  it('never throws envelopeHash mismatch and strictly rejects all whitespace-padded and whitespace-only unit strings', () => {
+    const unitCases: Array<{
+      label: string;
+      mutate: (p: Record<string, unknown>) => void;
+      check: (res: ReturnType<typeof parseOpenMeteoForecastToEnvelope>) => void;
+    }> = [
+      {
+        label: 'hourly.precipitation = " mm "',
+        mutate: (p) => {
+          (p.hourly_units as Record<string, string>).precipitation = ' mm ';
+        },
+        check: (res) => {
+          assert.equal(res.envelope.precipitationSummary?.unit, ' mm ');
+          assert.equal(res.envelope.precipitationSummary?.totalMmOrNull, null);
+          assert.ok(res.blockedReasons.includes('INVALID_PRECIP_UNIT: mm '));
+          assert.equal(res.projectionEligible, false);
+        },
+      },
+      {
+        label: 'hourly.precipitation = " in "',
+        mutate: (p) => {
+          (p.hourly_units as Record<string, string>).precipitation = ' in ';
+        },
+        check: (res) => {
+          assert.equal(res.envelope.precipitationSummary?.unit, ' in ');
+          assert.equal(res.envelope.precipitationSummary?.totalMmOrNull, null);
+          assert.ok(res.blockedReasons.includes('INVALID_PRECIP_UNIT: in '));
+          assert.equal(res.projectionEligible, false);
+        },
+      },
+      {
+        label: 'hourly.rain = " mm "',
+        mutate: (p) => {
+          (p.hourly_units as Record<string, string>).rain = ' mm ';
+        },
+        check: (res) => {
+          assert.equal(res.envelope.rainSummary?.unit, ' mm ');
+          assert.equal(res.envelope.rainSummary?.totalMmOrNull, null);
+          assert.ok(res.blockedReasons.includes('INVALID_RAIN_UNIT: mm '));
+          assert.equal(res.projectionEligible, false);
+        },
+      },
+      {
+        label: 'hourly.precipitation_probability = " % "',
+        mutate: (p) => {
+          (p.hourly as Record<string, unknown[]>).precipitation_probability = Array.from(
+            { length: 48 },
+            () => 55
+          );
+          (p.hourly_units as Record<string, string>).precipitation_probability = ' % ';
+        },
+        check: (res) => {
+          assert.equal(res.envelope.precipitationProbability?.unit, ' % ');
+          assert.equal(res.envelope.precipitationProbability?.maxPct, null);
+          assert.equal(res.envelope.precipitationProbability?.presentCount, 0);
+        },
+      },
+      {
+        label: 'hourly.soil_moisture_0_to_7cm = " m3/m3 "',
+        mutate: (p) => {
+          (p.hourly_units as Record<string, string>).soil_moisture_0_to_7cm = ' m3/m3 ';
+        },
+        check: (res) => {
+          const layer = res.envelope.modelledSoilMoistureLayers.find(
+            (l) => l.layerName === 'soil_moisture_0_to_7cm'
+          );
+          assert.ok(layer);
+          assert.equal(layer.unit, ' m3/m3 ');
+          assert.equal(layer.presentCount, 0);
+          assert.equal(layer.valuesSummary.meanValueM3M3, null);
+        },
+      },
+      {
+        label: 'hourly.soil_moisture_0_to_7cm = " % "',
+        mutate: (p) => {
+          (p.hourly_units as Record<string, string>).soil_moisture_0_to_7cm = ' % ';
+        },
+        check: (res) => {
+          const layer = res.envelope.modelledSoilMoistureLayers.find(
+            (l) => l.layerName === 'soil_moisture_0_to_7cm'
+          );
+          assert.ok(layer);
+          assert.equal(layer.unit, ' % ');
+          assert.equal(layer.presentCount, 0);
+          assert.equal(layer.valuesSummary.meanValueM3M3, null);
+        },
+      },
+      {
+        label: 'daily.et0_fao_evapotranspiration = " mm "',
+        mutate: (p) => {
+          (p.daily_units as Record<string, string>).et0_fao_evapotranspiration = ' mm ';
+        },
+        check: (res) => {
+          assert.equal(res.envelope.providerEtoMmDay?.unit, ' mm ');
+          assert.equal(res.envelope.providerEtoMmDay?.valueMmDay, null);
+        },
+      },
+      {
+        label: 'hourly.et0_fao_evapotranspiration = " mm " (daily absent)',
+        mutate: (p) => {
+          delete p.daily;
+          delete p.daily_units;
+          (p.hourly as Record<string, unknown[]>).et0_fao_evapotranspiration = Array.from(
+            { length: 48 },
+            () => 0.2
+          );
+          (p.hourly_units as Record<string, string>).et0_fao_evapotranspiration = ' mm ';
+        },
+        check: (res) => {
+          assert.equal(res.envelope.providerEtoMmDay?.unit, ' mm ');
+          assert.equal(res.envelope.providerEtoMmDay?.valueMmDay, null);
+        },
+      },
+      {
+        label: 'hourly.shortwave_radiation = " W/m2 " (daily absent)',
+        mutate: (p) => {
+          delete p.daily;
+          delete p.daily_units;
+          (p.hourly_units as Record<string, string>).shortwave_radiation = ' W/m2 ';
+        },
+        check: (res) => {
+          assert.equal(res.envelope.coreSummary?.shortwaveRadiationSumMJm2, null);
+        },
+      },
+      {
+        label: 'daily.shortwave_radiation_sum = " MJ/m2 " (with hourly absent)',
+        mutate: (p) => {
+          (p.daily_units as Record<string, string>).shortwave_radiation_sum = ' MJ/m2 ';
+          delete (p.hourly_units as Record<string, string>).shortwave_radiation;
+        },
+        check: (res) => {
+          assert.equal(res.envelope.coreSummary?.shortwaveRadiationSumMJm2, null);
+        },
+      },
+      {
+        label: 'whitespace-only "   " normalized to "missing"',
+        mutate: (p) => {
+          (p.hourly_units as Record<string, string>).precipitation = '   ';
+          (p.daily_units as Record<string, string>).et0_fao_evapotranspiration = '   ';
+        },
+        check: (res) => {
+          assert.equal(res.envelope.precipitationSummary?.unit, 'missing');
+          assert.equal(res.envelope.precipitationSummary?.totalMmOrNull, null);
+          assert.ok(res.blockedReasons.includes('MISSING_PRECIP_UNIT'));
+          assert.equal(res.envelope.providerEtoMmDay?.unit, 'missing');
+          assert.equal(res.envelope.providerEtoMmDay?.valueMmDay, null);
+        },
+      },
+    ];
+
+    for (const tc of unitCases) {
+      const payload = buildEcmwfIfsPayload({ hours: 48 });
+      tc.mutate(payload);
+      const res = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(payload)) });
+      assert.equal(
+        WeatherIngestionEnvelopeSchema.safeParse(res.envelope).success,
+        true,
+        `schema failed for ${tc.label}`
+      );
+      assert.equal(
+        res.envelope.envelopeHash,
+        computeEnvelopeHash(res.envelope),
+        `hash mismatch for ${tc.label}`
+      );
+      tc.check(res);
+    }
+  });
+});
+
+describe('32. Prompt 08G (D-05, D-06, D-07 & D-08): Step 6 shape safety, short rain-only windows, null-window parity, and rain-specific codes', () => {
+  it('D-05: rejects malformed weatherSnapshot nested shapes in Step 6 without throwing TypeError', () => {
+    const rawResponseBytes = utf8Bytes(JSON.stringify(buildEcmwfIfsPayload({ hours: 48 })));
+    const rawMetaBytes = buildMetaBytes();
+    const parsed = parseDefaultEcmwf({ rawResponseBytes, rawMetaBytes, requestedHorizonHours: 24 });
+    const proj = projectEnvelopeToWeatherSnapshot({
+      envelope: parsed.envelope,
+      snapshotId: 'wx-d05-01',
+      evaluatedAtUtc: T_EVAL_UTC,
+      fromCache: false,
+      forecastRainfallSourceMethod: 'GRIDDED_MODEL',
+    });
+    assert.equal(proj.ok, true);
+    if (!proj.ok) return;
+
+    const bridge = evaluateFieldDecisionThroughBridge({
+      recommendationId: 'rec-d05-01',
+      farm: makeTestFarm(),
+      field: makeTestField(),
+      reading: makeRealReading(),
+      calibration: makeRealCalibration(),
+      weather: proj.snapshot,
+      evaluatedAtUtc: T_EVAL_UTC,
+      context: 'REAL_ADVISORY',
+    });
+    const trace = buildRecommendationEvaluationTrace({
+      id: 'trc-d05-01',
+      bridgeOutput: bridge,
+      envelope: proj.linkedEnvelope,
+      weatherSnapshot: proj.snapshot,
+      recordedAtUtc: T_EVAL_UTC,
+    });
+
+    const malformedCases: Array<[string, unknown, string]> = [
+      ['forecastRainfall undefined', { ...proj.snapshot, forecastRainfall: undefined }, 'STEP6_INVALID_WEATHER_SNAPSHOT_FORECAST_RAINFALL'],
+      ['forecastRainfall string', { ...proj.snapshot, forecastRainfall: 'bad' }, 'STEP6_INVALID_WEATHER_SNAPSHOT_FORECAST_RAINFALL'],
+      ['forecastRainfall element null', { ...proj.snapshot, forecastRainfall: [null] }, 'STEP6_INVALID_WEATHER_SNAPSHOT_FORECAST_RAINFALL'],
+      ['observedRainfall undefined', { ...proj.snapshot, observedRainfall: undefined }, 'STEP6_INVALID_WEATHER_SNAPSHOT_OBSERVED_RAINFALL'],
+      ['freshness null', { ...proj.snapshot, freshness: null }, 'STEP6_INVALID_WEATHER_SNAPSHOT_FRESHNESS'],
+      ['cacheMetadata null', { ...proj.snapshot, cacheMetadata: null }, 'STEP6_INVALID_WEATHER_SNAPSHOT_CACHE_METADATA'],
+      ['sensorCalibration null', { ...proj.snapshot, sensorCalibration: null }, 'STEP6_INVALID_WEATHER_SNAPSHOT_SENSOR_CALIBRATION'],
+    ];
+
+    for (const [label, badSnap, expectedCode] of malformedCases) {
+      const res = verifyRecommendationReplay({
+        recommendation: bridge.record,
+        trace,
+        envelope: proj.linkedEnvelope,
+        weatherSnapshot: badSnap as typeof proj.snapshot,
+        rawResponseBytes,
+        rawMetaBytes,
+        reprojectEvaluatedAtUtc: T_EVAL_UTC,
+        reprojectFromCache: false,
+        reprojectForecastRainfallSourceMethod: 'GRIDDED_MODEL',
+      });
+      assert.equal(res.ok, false, `expected ok=false for ${label}`);
+      assert.equal(res.steps.step6ProjectorParity, false, `expected step6=false for ${label}`);
+      assert.ok(res.failures.includes(expectedCode), `missing ${expectedCode} for ${label}: ${res.failures.join(',')}`);
+    }
+  });
+
+  it('D-06: does not falsely block valid contiguous 12h rain-only payload as discontinuous, while blocking real discontinuities across 12h/24h/36h/48h', () => {
+    const short12RainOnly = buildEcmwfIfsPayload({ hours: 12 });
+    delete (short12RainOnly.hourly as Record<string, unknown>).precipitation;
+    delete (short12RainOnly.hourly_units as Record<string, unknown>).precipitation;
+    const s12 = parseDefaultEcmwf({
+      rawResponseBytes: utf8Bytes(JSON.stringify(short12RainOnly)),
+      requestedHorizonHours: 12,
+    });
+    assert.equal(s12.envelope.precipitationSummary, null);
+    assert.equal(s12.envelope.rainSummary?.slotCount, 12);
+    assert.equal(s12.envelope.rainSummary?.totalMmOrNull, null);
+    assert.equal(s12.blockedReasons.includes('PRECIPITATION_WINDOW_DISCONTINUOUS'), false);
+    assert.equal(s12.blockedReasons.includes('RAIN_WINDOW_DISCONTINUOUS'), false);
+    assert.equal(s12.projectionEligible, true);
+
+    for (const h of [12, 24, 36, 48]) {
+      const valid = buildEcmwfIfsPayload({ hours: h });
+      const vRes = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(valid)),
+        requestedHorizonHours: Math.min(h, 24),
+      });
+      assert.equal(vRes.blockedReasons.includes('PRECIPITATION_WINDOW_DISCONTINUOUS'), false, `hours=${h}`);
+      assert.equal(vRes.blockedReasons.includes('RAIN_WINDOW_DISCONTINUOUS'), false, `hours=${h}`);
+      assert.equal(vRes.projectionEligible, true, `hours=${h}`);
+    }
+
+    // Real 2-hour gap in a 12h rain-only payload MUST emit RAIN_WINDOW_DISCONTINUOUS and block
+    const gapped12 = buildEcmwfIfsPayload({ hours: 12 });
+    delete (gapped12.hourly as Record<string, unknown>).precipitation;
+    delete (gapped12.hourly_units as Record<string, unknown>).precipitation;
+    const gTimes = (gapped12.hourly as Record<string, string[]>).time;
+    gTimes[5] = '2026-12-29T07:00'; // jumps +2h from 04:00? slot 4 is 04:00, slot 5 jumped to 07:00
+    for (let i = 6; i < gTimes.length; i += 1) {
+      gTimes[i] = `2026-12-29T${String(2 + i).padStart(2, '0')}:00`;
+    }
+    const gRes = parseDefaultEcmwf({
+      rawResponseBytes: utf8Bytes(JSON.stringify(gapped12)),
+      requestedHorizonHours: 12,
+    });
+    assert.ok(gRes.blockedReasons.includes('RAIN_WINDOW_DISCONTINUOUS'));
+    assert.ok(gRes.blockedReasons.some((r) => r.startsWith('HOURLY_TIMESTAMP_DISCONTINUITY:')));
+    assert.equal(gRes.blockedReasons.includes('PRECIPITATION_WINDOW_DISCONTINUOUS'), false);
+    assert.equal(gRes.projectionEligible, false);
+  });
+
+  it('D-07: bases needsForecastSourceMethod on envelope summaries, avoiding false UNVERIFIABLE and catching injected forecastRainfall', () => {
+    const noPrecipPayload = buildEcmwfIfsPayload({ hours: 48 });
+    delete (noPrecipPayload.hourly as Record<string, unknown>).precipitation;
+    delete (noPrecipPayload.hourly_units as Record<string, unknown>).precipitation;
+    const rawResponseBytes = utf8Bytes(JSON.stringify(noPrecipPayload));
+    const rawMetaBytes = buildMetaBytes();
+    const parsed = parseDefaultEcmwf({ rawResponseBytes, rawMetaBytes, requestedHorizonHours: 24 });
+    assert.equal(parsed.envelope.precipitationSummary, null);
+    assert.equal(parsed.envelope.precipitation48hSummary, null);
+
+    // Also test non-null precipitationSummary with null window timestamps
+    const nullWindowBase = {
+      ...parsed.envelope,
+      precipitationSummary: {
+        unit: 'mm',
+        totalMmOrNull: null,
+        windowFromUtc: null,
+        windowToUtc: null,
+        slotCount: 0,
+        nonNullCount: 0,
+      },
+    };
+    const nullWindowEnv = {
+      ...nullWindowBase,
+      envelopeHash: computeEnvelopeHash(nullWindowBase),
+    };
+    assert.equal(WeatherIngestionEnvelopeSchema.safeParse(nullWindowEnv).success, true);
+
+    const proj = projectEnvelopeToWeatherSnapshot({
+      envelope: nullWindowEnv,
+      snapshotId: 'wx-d07-nullwin',
+      evaluatedAtUtc: T_EVAL_UTC,
+      fromCache: false,
+    });
+    assert.equal(proj.ok, true);
+    if (!proj.ok) return;
+    assert.equal(proj.snapshot.forecastRainfall.length, 0);
+
+    const bridge = evaluateFieldDecisionThroughBridge({
+      recommendationId: 'rec-d07-nullwin',
+      farm: makeTestFarm(),
+      field: makeTestField(),
+      reading: makeRealReading(),
+      calibration: makeRealCalibration(),
+      weather: proj.snapshot,
+      evaluatedAtUtc: T_EVAL_UTC,
+      context: 'REAL_ADVISORY',
+    });
+    const trace = buildRecommendationEvaluationTrace({
+      id: 'trc-d07-nullwin',
+      bridgeOutput: bridge,
+      envelope: proj.linkedEnvelope,
+      weatherSnapshot: proj.snapshot,
+      recordedAtUtc: T_EVAL_UTC,
+    });
+
+    // (a) Omitted reprojectForecastRainfallSourceMethod succeeds for null-window envelope
+    const okNull = verifyRecommendationReplay({
+      recommendation: bridge.record,
+      trace,
+      envelope: proj.linkedEnvelope,
+      weatherSnapshot: proj.snapshot,
+      rawResponseBytes,
+      rawMetaBytes,
+      reprojectEvaluatedAtUtc: T_EVAL_UTC,
+      reprojectFromCache: false,
+    });
+    assert.equal(okNull.ok, true);
+    assert.equal(okNull.steps.step6ProjectorParity, true);
+
+    // (b) Injected bogus forecastRainfall is caught as definite mismatch false (NOT UNVERIFIABLE)
+    const injected = verifyRecommendationReplay({
+      recommendation: bridge.record,
+      trace,
+      envelope: proj.linkedEnvelope,
+      weatherSnapshot: {
+        ...proj.snapshot,
+        forecastRainfall: [
+          {
+            window: 'FORECAST_NEXT_24H',
+            fromUtc: '2026-12-29T00:00:00.000Z',
+            toUtc: '2026-12-29T23:00:00.000Z',
+            totalMm: 5,
+            sourceMethod: 'GRIDDED_MODEL',
+          },
+        ],
+      },
+      rawResponseBytes,
+      rawMetaBytes,
+      reprojectEvaluatedAtUtc: T_EVAL_UTC,
+      reprojectFromCache: false,
+    });
+    assert.equal(injected.ok, false);
+    assert.equal(injected.steps.step6ProjectorParity, false);
+    assert.ok(
+      injected.failures.includes('STEP6_PROJECTED_SNAPSHOT_PARITY_MISMATCH:forecastRainfall')
+    );
+  });
+
+  it('D-08: distinguishes rain-specific codes from precipitation codes when one or both series fail', () => {
+    const bothBad = buildEcmwfIfsPayload({
+      hours: 48,
+      precipAtHour: (i) => (i === 1 ? -1 : 0),
+      rainAtHour: (i) => (i === 2 ? -2 : 0),
+    });
+    (bothBad.hourly as Record<string, unknown[]>).precipitation[3] = 'bad';
+    (bothBad.hourly as Record<string, unknown[]>).rain[4] = 'bad';
+    const res = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(bothBad)) });
+    assert.ok(res.blockedReasons.includes('NEGATIVE_PRECIPITATION_VALUE'));
+    assert.ok(res.blockedReasons.includes('MALFORMED_PRECIPITATION_VALUE'));
+    assert.ok(res.blockedReasons.includes('NEGATIVE_RAIN_VALUE'));
+    assert.ok(res.blockedReasons.includes('MALFORMED_RAIN_VALUE'));
+    assert.equal(res.projectionEligible, false);
+
+    // Rain-only bad with valid precipitation emits ONLY rain codes
+    const rainOnlyBad = buildEcmwfIfsPayload({
+      hours: 48,
+      precipAtHour: () => 1.0,
+      rainAtHour: (i) => (i === 3 ? -0.5 : 0.5),
+    });
+    const rainRes = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(rainOnlyBad)) });
+    assert.ok(rainRes.blockedReasons.includes('NEGATIVE_RAIN_VALUE'));
+    assert.equal(rainRes.blockedReasons.includes('NEGATIVE_PRECIPITATION_VALUE'), false);
+    assert.equal(rainRes.envelope.precipitationSummary?.totalMmOrNull, 24);
+    assert.equal(rainRes.envelope.rainSummary?.totalMmOrNull, null);
+    assert.equal(rainRes.projectionEligible, false);
+  });
+});
+
+// ===========================================================================
+// Suite 33 — NEW-01: Strict Core Meteorological Unit Validation
+// ===========================================================================
+describe('33. NEW-01 strict core meteorological unit validation', () => {
+  const hashOf = (env: ReturnType<typeof parseDefaultEcmwf>['envelope']) => {
+    const { envelopeHash: _unused, ...rest } = env;
+    void _unused;
+    return computeEnvelopeHash(rest);
+  };
+
+  const coreCases = [
+    {
+      variable: 'temperature_2m',
+      expectedUnit: '°C',
+      missingCode: 'MISSING_TEMPERATURE_2M_UNIT',
+      invalidPrefix: 'INVALID_TEMPERATURE_2M_UNIT:',
+      unsupportedUnits: ['°F', 'K', ' °C ', '°C '],
+      verifyValidProjected: (snap: {
+        tempMeanC: number | null;
+        tempMinC: number | null;
+        tempMaxC: number | null;
+      }) => {
+        assert.equal(typeof snap.tempMeanC, 'number');
+        assert.equal(typeof snap.tempMinC, 'number');
+        assert.equal(typeof snap.tempMaxC, 'number');
+      },
+      verifySummaryNull: (cs: {
+        tempMeanC: number | null;
+        tempMinC: number | null;
+        tempMaxC: number | null;
+      }) => {
+        assert.equal(cs.tempMeanC, null);
+        assert.equal(cs.tempMinC, null);
+        assert.equal(cs.tempMaxC, null);
+      },
+      forgedUnitValue: '°F',
+    },
+    {
+      variable: 'relative_humidity_2m',
+      expectedUnit: '%',
+      missingCode: 'MISSING_RELATIVE_HUMIDITY_2M_UNIT',
+      invalidPrefix: 'INVALID_RELATIVE_HUMIDITY_2M_UNIT:',
+      unsupportedUnits: ['fraction', ' % ', '% '],
+      verifyValidProjected: (snap: { humidityPct: number | null }) => {
+        assert.equal(typeof snap.humidityPct, 'number');
+      },
+      verifySummaryNull: (cs: { humidityPct: number | null }) => {
+        assert.equal(cs.humidityPct, null);
+      },
+      forgedUnitValue: 'fraction',
+    },
+    {
+      variable: 'wind_speed_10m',
+      expectedUnit: 'km/h',
+      missingCode: 'MISSING_WIND_SPEED_10M_UNIT',
+      invalidPrefix: 'INVALID_WIND_SPEED_10M_UNIT:',
+      unsupportedUnits: ['mp/h', 'm/s', 'kn', ' km/h ', 'km/h '],
+      verifyValidProjected: (snap: { windSpeedKmh: number | null }) => {
+        assert.equal(typeof snap.windSpeedKmh, 'number');
+      },
+      verifySummaryNull: (cs: { windSpeedKmh: number | null }) => {
+        assert.equal(cs.windSpeedKmh, null);
+      },
+      forgedUnitValue: 'mp/h',
+    },
+  ] as const;
+
+  for (const spec of coreCases) {
+    it(`NEW-01 (${spec.variable}): accepts exact '${spec.expectedUnit}' and rejects missing, blank, padded, unsupported, and non-string units`, () => {
+      // 1. Valid supported unit projects cleanly
+      const validPayload = buildEcmwfIfsPayload({ hours: 48 });
+      const validRes = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(validPayload)),
+      });
+      assert.equal(validRes.projectionEligible, true);
+      const validProj = projectEnvelopeToWeatherSnapshot({
+        envelope: validRes.envelope,
+        snapshotId: `wx-new01-valid-${spec.variable}`,
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(validProj.ok, true);
+      if (validProj.ok) {
+        spec.verifyValidProjected(validProj.snapshot);
+      }
+
+      // 2. Missing unit (deleted)
+      const missingPayload = buildEcmwfIfsPayload({ hours: 48 });
+      delete (missingPayload.hourly_units as Record<string, unknown>)[spec.variable];
+      const missingRes = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(missingPayload)),
+      });
+      assert.equal(missingRes.projectionEligible, false);
+      assert.ok(missingRes.blockedReasons.includes(spec.missingCode));
+      assert.ok(missingRes.envelope.coreSummary !== null);
+      spec.verifySummaryNull(missingRes.envelope.coreSummary);
+      assert.equal(hashOf(missingRes.envelope), missingRes.envelope.envelopeHash);
+
+      // 3. Empty string & whitespace-only units
+      for (const blank of ['', '   ']) {
+        const blankPayload = buildEcmwfIfsPayload({ hours: 48 });
+        (blankPayload.hourly_units as Record<string, unknown>)[spec.variable] = blank;
+        const blankRes = parseDefaultEcmwf({
+          rawResponseBytes: utf8Bytes(JSON.stringify(blankPayload)),
+        });
+        assert.equal(blankRes.projectionEligible, false);
+        assert.ok(blankRes.blockedReasons.includes(spec.missingCode));
+        assert.ok(blankRes.envelope.coreSummary !== null);
+        spec.verifySummaryNull(blankRes.envelope.coreSummary);
+      }
+
+      // 4. Unsupported & whitespace-padded units (raw evidence preserved)
+      for (const badUnit of spec.unsupportedUnits) {
+        const badPayload = buildEcmwfIfsPayload({ hours: 48 });
+        (badPayload.hourly_units as Record<string, unknown>)[spec.variable] = badUnit;
+        const badRes = parseDefaultEcmwf({
+          rawResponseBytes: utf8Bytes(JSON.stringify(badPayload)),
+        });
+        assert.equal(badRes.projectionEligible, false);
+        assert.ok(badRes.blockedReasons.includes(`${spec.invalidPrefix}${badUnit}`));
+        assert.equal(badRes.envelope.originalUnits[`hourly.${spec.variable}`], badUnit);
+        assert.ok(badRes.envelope.coreSummary !== null);
+        spec.verifySummaryNull(badRes.envelope.coreSummary);
+        assert.equal(hashOf(badRes.envelope), badRes.envelope.envelopeHash);
+      }
+
+      // 5. Non-string unit values
+      for (const nonString of [123, null, {}, [spec.expectedUnit]]) {
+        const nsPayload = buildEcmwfIfsPayload({ hours: 48 });
+        (nsPayload.hourly_units as Record<string, unknown>)[spec.variable] = nonString;
+        const nsRes = parseDefaultEcmwf({
+          rawResponseBytes: utf8Bytes(JSON.stringify(nsPayload)),
+        });
+        assert.equal(nsRes.projectionEligible, false);
+        assert.ok(nsRes.blockedReasons.includes(spec.missingCode));
+        assert.ok(nsRes.envelope.coreSummary !== null);
+        spec.verifySummaryNull(nsRes.envelope.coreSummary);
+      }
+
+      // 6. Missing/short numeric series values stay null (never coerced to 0)
+      const shortPayload = buildEcmwfIfsPayload({ hours: 48 });
+      (shortPayload.hourly as Record<string, unknown[]>)[spec.variable] = (
+        shortPayload.hourly as Record<string, unknown[]>
+      )[spec.variable].slice(0, 10);
+      const shortRes = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(shortPayload)),
+      });
+      assert.ok(shortRes.envelope.coreSummary !== null);
+      spec.verifySummaryNull(shortRes.envelope.coreSummary);
+
+      // 7. Malformed numeric value stays null and increments malformedValueCount (never coerced to 0)
+      const malformedPayload = buildEcmwfIfsPayload({ hours: 48 });
+      (malformedPayload.hourly as Record<string, unknown[]>)[spec.variable][2] = 'bad';
+      const malformedRes = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(malformedPayload)),
+      });
+      assert.ok(malformedRes.envelope.malformedValueCount >= 1);
+      assert.ok(malformedRes.envelope.coreSummary !== null);
+      spec.verifySummaryNull(malformedRes.envelope.coreSummary);
+
+      // 8. All-null numeric values stay null (never coerced to 0)
+      const nullPayload = buildEcmwfIfsPayload({ hours: 48 });
+      (nullPayload.hourly as Record<string, unknown[]>)[spec.variable] = Array(48).fill(null);
+      const nullRes = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(nullPayload)),
+      });
+      assert.ok(nullRes.envelope.coreSummary !== null);
+      spec.verifySummaryNull(nullRes.envelope.coreSummary);
+
+      // 9. Forged envelope with valid envelopeHash carrying populated coreSummary + invalid unit fails closed in projector
+      const baseParsed = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(buildEcmwfIfsPayload({ hours: 48 }))),
+      });
+      const forgedDraft = {
+        ...baseParsed.envelope,
+        originalUnits: {
+          ...baseParsed.envelope.originalUnits,
+          [`hourly.${spec.variable}`]: spec.forgedUnitValue,
+        },
+      };
+      const forgedEnv = {
+        ...forgedDraft,
+        envelopeHash: computeEnvelopeHash(forgedDraft),
+      };
+      const forgedProj = projectEnvelopeToWeatherSnapshot({
+        envelope: forgedEnv,
+        snapshotId: `wx-new01-forged-${spec.variable}`,
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(forgedProj.ok, false);
+      if (!forgedProj.ok) {
+        assert.ok(
+          forgedProj.reasons.includes(`${spec.invalidPrefix}${spec.forgedUnitValue}`)
+        );
+      }
+    });
+  }
+
+  it('NEW-01: reports all three core unit violations simultaneously with null summary fields', () => {
+    const payload = buildEcmwfIfsPayload({ hours: 48 });
+    (payload.hourly_units as Record<string, unknown>).temperature_2m = '°F';
+    (payload.hourly_units as Record<string, unknown>).relative_humidity_2m = 'fraction';
+    delete (payload.hourly_units as Record<string, unknown>).wind_speed_10m;
+    const res = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(payload)) });
+    assert.equal(res.projectionEligible, false);
+    assert.ok(res.blockedReasons.includes('INVALID_TEMPERATURE_2M_UNIT:°F'));
+    assert.ok(res.blockedReasons.includes('INVALID_RELATIVE_HUMIDITY_2M_UNIT:fraction'));
+    assert.ok(res.blockedReasons.includes('MISSING_WIND_SPEED_10M_UNIT'));
+    assert.ok(res.envelope.coreSummary !== null);
+    assert.equal(res.envelope.coreSummary.tempMeanC, null);
+    assert.equal(res.envelope.coreSummary.tempMinC, null);
+    assert.equal(res.envelope.coreSummary.tempMaxC, null);
+    assert.equal(res.envelope.coreSummary.humidityPct, null);
+    assert.equal(res.envelope.coreSummary.windSpeedKmh, null);
+    assert.equal(hashOf(res.envelope), res.envelope.envelopeHash);
+  });
+});
+
+// ===========================================================================
+// Suite 34 — NEW-02 & D-01: Hostile Getter / Proxy Guards & Replay Parity
+// ===========================================================================
+describe('34. NEW-02 & D-01 hostile getter/Proxy guards and deduplicated failures', () => {
+  it('NEW-02: projector catches throwing getters on origin, rainSummary, and precipitationSummary', () => {
+    const base = parseDefaultEcmwf().envelope;
+    for (const prop of ['origin', 'rainSummary', 'precipitationSummary'] as const) {
+      const hostile = { ...base } as Record<string, unknown>;
+      Object.defineProperty(hostile, prop, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error(`HOSTILE_GETTER_${prop}`);
+        },
+      });
+      const res = projectEnvelopeToWeatherSnapshot({
+        envelope: hostile as unknown as typeof base,
+        snapshotId: `wx-hostile-${prop}`,
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(res.ok, false);
+      if (!res.ok) {
+        assert.ok(
+          res.reasons.some((r) => r.startsWith('ENVELOPE_INSPECTION_FAILED:')),
+          `expected ENVELOPE_INSPECTION_FAILED for ${prop}, got ${JSON.stringify(res.reasons)}`
+        );
+      }
+    }
+  });
+
+  it('NEW-02: projector catches Proxy throwing from ownKeys, get, and getOwnPropertyDescriptor', () => {
+    const base = parseDefaultEcmwf().envelope;
+    const trapFactories: Array<[string, ProxyHandler<typeof base>]> = [
+      [
+        'ownKeys',
+        {
+          ownKeys() {
+            throw new Error('HOSTILE_PROXY_OWNKEYS');
+          },
+        },
+      ],
+      [
+        'get',
+        {
+          get() {
+            throw new Error('HOSTILE_PROXY_GET');
+          },
+        },
+      ],
+      [
+        'getOwnPropertyDescriptor',
+        {
+          getOwnPropertyDescriptor() {
+            throw new Error('HOSTILE_PROXY_DESC');
+          },
+        },
+      ],
+    ];
+
+    for (const [trapName, handler] of trapFactories) {
+      const proxyEnv = new Proxy(base, handler);
+      const res = projectEnvelopeToWeatherSnapshot({
+        envelope: proxyEnv,
+        snapshotId: `wx-proxy-${trapName}`,
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(res.ok, false);
+      if (!res.ok) {
+        assert.ok(
+          res.reasons.some((r) => r.startsWith('ENVELOPE_INSPECTION_FAILED:')),
+          `expected ENVELOPE_INSPECTION_FAILED for ${trapName}, got ${JSON.stringify(res.reasons)}`
+        );
+      }
+    }
+  });
+
+  it('NEW-02: verifyRecommendationReplay catches hostile throwing getters and Proxy on weatherSnapshot', () => {
+    const rawResponseBytes = utf8Bytes(JSON.stringify(buildEcmwfIfsPayload()));
+    const rawMetaBytes = buildMetaBytes({ last_run_availability_time: T_ECMWF_IFS_AVAIL_UNIX });
+    const parsed = parseDefaultEcmwf({ rawResponseBytes, rawMetaBytes });
+    const proj = projectEnvelopeToWeatherSnapshot({
+      envelope: parsed.envelope,
+      snapshotId: 'wx-new02-replay',
+      evaluatedAtUtc: T_EVAL_UTC,
+    });
+    assert.equal(proj.ok, true);
+    if (!proj.ok) return;
+
+    const bridge = evaluateFieldDecisionThroughBridge({
+      recommendationId: 'rec-new02-replay',
+      farm: makeTestFarm(),
+      field: makeTestField(),
+      reading: makeRealReading(),
+      calibration: makeRealCalibration(),
+      weather: proj.snapshot,
+      evaluatedAtUtc: T_EVAL_UTC,
+      context: 'REAL_ADVISORY',
+    });
+    const trace = buildRecommendationEvaluationTrace({
+      id: 'trace-new02-replay',
+      bridgeOutput: bridge,
+      envelope: proj.linkedEnvelope,
+      weatherSnapshot: proj.snapshot,
+      recordedAtUtc: T_EVAL_UTC,
+    });
+
+    // Hostile getter on weatherSnapshot.freshness / forecastRainfall / id
+    const snapCases: Array<{
+      prop: 'freshness' | 'forecastRainfall' | 'id';
+      expectStep5Fail: boolean;
+      expectStep6Fail: boolean;
+      expectedFailure: string;
+    }> = [
+      {
+        prop: 'freshness',
+        expectStep5Fail: false,
+        expectStep6Fail: true,
+        expectedFailure: 'STEP6_WEATHER_SNAPSHOT_INSPECTION_FAILED',
+      },
+      {
+        prop: 'forecastRainfall',
+        expectStep5Fail: false,
+        expectStep6Fail: true,
+        expectedFailure: 'STEP6_WEATHER_SNAPSHOT_INSPECTION_FAILED',
+      },
+      {
+        prop: 'id',
+        expectStep5Fail: true,
+        expectStep6Fail: false,
+        expectedFailure: 'STEP5_LINKAGE_INSPECTION_FAILED',
+      },
+    ];
+
+    for (const tc of snapCases) {
+      const hostileSnap = { ...proj.snapshot } as Record<string, unknown>;
+      Object.defineProperty(hostileSnap, tc.prop, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error(`HOSTILE_SNAP_${tc.prop}`);
+        },
+      });
+      const replay = verifyRecommendationReplay({
+        recommendation: bridge.record,
+        trace,
+        envelope: proj.linkedEnvelope,
+        weatherSnapshot: hostileSnap as unknown as typeof proj.snapshot,
+        rawResponseBytes,
+        rawMetaBytes,
+        reprojectEvaluatedAtUtc: T_EVAL_UTC,
+        reprojectFromCache: false,
+        reprojectForecastRainfallSourceMethod: 'GRIDDED_MODEL',
+      });
+      assert.equal(replay.ok, false);
+      if (tc.expectStep5Fail) {
+        assert.equal(replay.steps.step5CrossEntityLinkage, false);
+      }
+      if (tc.expectStep6Fail) {
+        assert.equal(replay.steps.step6ProjectorParity, false);
+      }
+      assert.ok(
+        replay.failures.includes(tc.expectedFailure),
+        `expected ${tc.expectedFailure} for ${tc.prop}, got ${JSON.stringify(replay.failures)}`
+      );
+    }
+
+    // Hostile Proxy on weatherSnapshot (throwing get trap triggers during replay inspection)
+    const hostileProxySnap = new Proxy(proj.snapshot, {
+      get() {
+        throw new Error('HOSTILE_SNAP_PROXY');
+      },
+    });
+    const proxyReplay = verifyRecommendationReplay({
+      recommendation: bridge.record,
+      trace,
+      envelope: proj.linkedEnvelope,
+      weatherSnapshot: hostileProxySnap,
+      rawResponseBytes,
+      rawMetaBytes,
+      reprojectEvaluatedAtUtc: T_EVAL_UTC,
+      reprojectFromCache: false,
+      reprojectForecastRainfallSourceMethod: 'GRIDDED_MODEL',
+    });
+    assert.equal(proxyReplay.ok, false);
+    assert.equal(proxyReplay.steps.step5CrossEntityLinkage, false);
+    assert.equal(proxyReplay.steps.step6ProjectorParity, false);
+    assert.ok(proxyReplay.failures.includes('STEP5_LINKAGE_INSPECTION_FAILED'));
+    assert.ok(proxyReplay.failures.includes('STEP6_WEATHER_SNAPSHOT_INSPECTION_FAILED'));
+  });
+
+  it('D-01: ordinary malformed inputs still return deduplicated structured failures', () => {
+    for (const bad of [null, undefined, 'bad', 42, [], {}]) {
+      const res = projectEnvelopeToWeatherSnapshot({
+        envelope: bad as unknown as ReturnType<typeof parseDefaultEcmwf>['envelope'],
+        snapshotId: 'wx-d01-recheck',
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(res.ok, false);
+      if (!res.ok) {
+        assert.equal(res.reasons.length, new Set(res.reasons).size);
+        assert.ok(res.reasons.every((r) => r.startsWith('ENVELOPE_SCHEMA_INVALID:')));
+      }
+    }
+  });
+});
+
+// ===========================================================================
+// Suite 35 — NEW-03: Repository Append Pre-Validation & Exception Boundary
+// ===========================================================================
+describe('35. NEW-03 repository append validates before reading farmId or mutating state', () => {
+  it('envelopes.append rejects malformed and hostile inputs without TypeError or state mutation', async () => {
+    const repos = createInMemoryWeatherFoundationRepositories(createInMemoryRepositories());
+    const validEnv = parseDefaultEcmwf().envelope;
+    const hostileGetterEnv = { ...validEnv } as Record<string, unknown>;
+    Object.defineProperty(hostileGetterEnv, 'farmId', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('HOSTILE_ENV_FARM_ID');
+      },
+    });
+    const hostileProxyEnv = new Proxy(validEnv, {
+      ownKeys() {
+        throw new Error('HOSTILE_ENV_PROXY');
+      },
+    });
+
+    const badInputs: unknown[] = [
+      null,
+      undefined,
+      'str',
+      42,
+      true,
+      [],
+      {},
+      { ...validEnv, farmId: undefined },
+      { ...validEnv, farmId: '' },
+      { ...validEnv, farmId: '   ' },
+      { ...validEnv, precipitationSummary: 'not-an-object' },
+      hostileGetterEnv,
+      hostileProxyEnv,
+    ];
+
+    for (const bad of badInputs) {
+      await assert.rejects(
+        () => repos.envelopes.append(bad as unknown as typeof validEnv),
+        (err: unknown) => {
+          assert.ok(err instanceof Error);
+          assert.equal(err instanceof TypeError, false);
+          assert.ok(
+            err.message.startsWith('Invalid WeatherIngestionEnvelope:'),
+            `unexpected message: ${err.message}`
+          );
+          return true;
+        }
+      );
+    }
+
+    assert.deepEqual(await repos.envelopes.listByFarm('farm-nashik-01'), []);
+  });
+
+  it('traces.append rejects malformed and hostile inputs without TypeError or state mutation', async () => {
+    const repos = createInMemoryWeatherFoundationRepositories(createInMemoryRepositories());
+    const parsed = parseDefaultEcmwf();
+    const proj = projectEnvelopeToWeatherSnapshot({
+      envelope: parsed.envelope,
+      snapshotId: 'wx-new03-trace',
+      evaluatedAtUtc: T_EVAL_UTC,
+    });
+    assert.equal(proj.ok, true);
+    if (!proj.ok) return;
+
+    const bridge = evaluateFieldDecisionThroughBridge({
+      recommendationId: 'rec-new03-trace',
+      farm: makeTestFarm(),
+      field: makeTestField(),
+      reading: makeRealReading(),
+      calibration: makeRealCalibration(),
+      weather: proj.snapshot,
+      evaluatedAtUtc: T_EVAL_UTC,
+      context: 'REAL_ADVISORY',
+    });
+    const validTrace = buildRecommendationEvaluationTrace({
+      id: 'trace-new03-valid',
+      bridgeOutput: bridge,
+      envelope: proj.linkedEnvelope,
+      weatherSnapshot: proj.snapshot,
+      recordedAtUtc: T_EVAL_UTC,
+    });
+
+    const hostileGetterTrace = { ...validTrace } as Record<string, unknown>;
+    Object.defineProperty(hostileGetterTrace, 'farmId', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('HOSTILE_TRACE_FARM_ID');
+      },
+    });
+    const hostileProxyTrace = new Proxy(validTrace, {
+      get() {
+        throw new Error('HOSTILE_TRACE_PROXY');
+      },
+    });
+
+    const badInputs: unknown[] = [
+      null,
+      undefined,
+      'str',
+      42,
+      true,
+      [],
+      {},
+      { ...validTrace, farmId: undefined },
+      { ...validTrace, farmId: '' },
+      { ...validTrace, farmId: '   ' },
+      { ...validTrace, rainfallPolicySnapshot: 'bad' },
+      hostileGetterTrace,
+      hostileProxyTrace,
+    ];
+
+    for (const bad of badInputs) {
+      await assert.rejects(
+        () => repos.traces.append(bad as unknown as typeof validTrace),
+        (err: unknown) => {
+          assert.ok(err instanceof Error);
+          assert.equal(err instanceof TypeError, false);
+          assert.ok(
+            err.message.startsWith('Invalid RecommendationEvaluationTrace:'),
+            `unexpected message: ${err.message}`
+          );
+          return true;
+        }
+      );
+    }
+
+    assert.deepEqual(await repos.traces.listByFarm('farm-nashik-01'), []);
+  });
+});
+
+// ===========================================================================
+// Suite 36 — NEW-04: Strict Window Configuration Bounds Validation
+// ===========================================================================
+describe('36. NEW-04 strict targetWindowHours, step, and horizon validation', () => {
+  const hashOf = (env: ReturnType<typeof parseDefaultEcmwf>['envelope']) => {
+    const { envelopeHash: _unused, ...rest } = env;
+    void _unused;
+    return computeEnvelopeHash(rest);
+  };
+
+  it('accepts omitted (default 24h) and explicit positive integer targetWindowHours', () => {
+    const omitted = parseDefaultEcmwf();
+    assert.equal(omitted.projectionEligible, true);
+    assert.equal(omitted.envelope.precipitationSummary?.slotCount, 24);
+
+    const explicit12 = parseDefaultEcmwf({ targetWindowHours: 12 });
+    assert.equal(explicit12.projectionEligible, true);
+    assert.equal(explicit12.envelope.precipitationSummary?.slotCount, 12);
+  });
+
+  it('rejects invalid targetWindowHours deterministically without clamping or canonicalizeJson throw', () => {
+    const invalidValues: unknown[] = [12.5, 0, -5, Number.NaN, Infinity, -Infinity, '24', null, {}];
+    for (const bad of invalidValues) {
+      const res = parseDefaultEcmwf({
+        targetWindowHours: bad as unknown as number,
+      });
+      assert.equal(res.projectionEligible, false);
+      assert.equal(res.envelope.envelopePurpose, 'FAILED_ATTEMPT');
+      assert.equal(res.envelope.failureReasonCode, 'INVALID_TARGET_WINDOW_HOURS');
+      assert.deepEqual(res.blockedReasons, ['INVALID_TARGET_WINDOW_HOURS']);
+      assert.equal(hashOf(res.envelope), res.envelope.envelopeHash);
+    }
+  });
+
+  it('rejects invalid expectedHourlyStepSeconds and requestedHorizonHours deterministically', () => {
+    for (const badStep of [0, -3600, 1.5, Number.NaN, Infinity]) {
+      const res = parseDefaultEcmwf({ expectedHourlyStepSeconds: badStep });
+      assert.equal(res.projectionEligible, false);
+      assert.equal(res.envelope.envelopePurpose, 'FAILED_ATTEMPT');
+      assert.equal(res.envelope.failureReasonCode, 'INVALID_EXPECTED_HOURLY_STEP_SECONDS');
+      assert.deepEqual(res.blockedReasons, ['INVALID_EXPECTED_HOURLY_STEP_SECONDS']);
+      assert.equal(hashOf(res.envelope), res.envelope.envelopeHash);
+    }
+
+    for (const badHorizon of [-1, Number.NaN, Infinity, -Infinity]) {
+      const res = parseDefaultEcmwf({ requestedHorizonHours: badHorizon });
+      assert.equal(res.projectionEligible, false);
+      assert.equal(res.envelope.envelopePurpose, 'FAILED_ATTEMPT');
+      assert.equal(res.envelope.failureReasonCode, 'INVALID_REQUESTED_HORIZON_HOURS');
+      assert.deepEqual(res.blockedReasons, ['INVALID_REQUESTED_HORIZON_HOURS']);
+      assert.equal(hashOf(res.envelope), res.envelope.envelopeHash);
+    }
+  });
+});
+
+
+// ===========================================================================
+// Suite 33 — NEW-01: Strict Core Meteorological Unit Validation
+// ===========================================================================
+describe('33. NEW-01 strict core meteorological unit validation', () => {
+  const hashOf = (env: ReturnType<typeof parseDefaultEcmwf>['envelope']) => {
+    const { envelopeHash: _unused, ...rest } = env;
+    void _unused;
+    return computeEnvelopeHash(rest);
+  };
+
+  const coreCases = [
+    {
+      variable: 'temperature_2m',
+      expectedUnit: '°C',
+      missingCode: 'MISSING_TEMPERATURE_2M_UNIT',
+      invalidPrefix: 'INVALID_TEMPERATURE_2M_UNIT:',
+      unsupportedUnits: ['°F', 'K', ' °C ', '°C '],
+      verifyValidProjected: (snap: {
+        tempMeanC: number | null;
+        tempMinC: number | null;
+        tempMaxC: number | null;
+      }) => {
+        assert.equal(typeof snap.tempMeanC, 'number');
+        assert.equal(typeof snap.tempMinC, 'number');
+        assert.equal(typeof snap.tempMaxC, 'number');
+      },
+      verifySummaryNull: (cs: {
+        tempMeanC: number | null;
+        tempMinC: number | null;
+        tempMaxC: number | null;
+      }) => {
+        assert.equal(cs.tempMeanC, null);
+        assert.equal(cs.tempMinC, null);
+        assert.equal(cs.tempMaxC, null);
+      },
+      forgedUnitValue: '°F',
+    },
+    {
+      variable: 'relative_humidity_2m',
+      expectedUnit: '%',
+      missingCode: 'MISSING_RELATIVE_HUMIDITY_2M_UNIT',
+      invalidPrefix: 'INVALID_RELATIVE_HUMIDITY_2M_UNIT:',
+      unsupportedUnits: ['fraction', ' % ', '% '],
+      verifyValidProjected: (snap: { humidityPct: number | null }) => {
+        assert.equal(typeof snap.humidityPct, 'number');
+      },
+      verifySummaryNull: (cs: { humidityPct: number | null }) => {
+        assert.equal(cs.humidityPct, null);
+      },
+      forgedUnitValue: 'fraction',
+    },
+    {
+      variable: 'wind_speed_10m',
+      expectedUnit: 'km/h',
+      missingCode: 'MISSING_WIND_SPEED_10M_UNIT',
+      invalidPrefix: 'INVALID_WIND_SPEED_10M_UNIT:',
+      unsupportedUnits: ['mp/h', 'm/s', 'kn', ' km/h ', 'km/h '],
+      verifyValidProjected: (snap: { windSpeedKmh: number | null }) => {
+        assert.equal(typeof snap.windSpeedKmh, 'number');
+      },
+      verifySummaryNull: (cs: { windSpeedKmh: number | null }) => {
+        assert.equal(cs.windSpeedKmh, null);
+      },
+      forgedUnitValue: 'mp/h',
+    },
+  ] as const;
+
+  for (const spec of coreCases) {
+    it(`NEW-01 (${spec.variable}): accepts exact '${spec.expectedUnit}' and rejects missing, blank, padded, unsupported, and non-string units`, () => {
+      // 1. Valid supported unit projects cleanly
+      const validPayload = buildEcmwfIfsPayload({ hours: 48 });
+      const validRes = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(validPayload)),
+      });
+      assert.equal(validRes.projectionEligible, true);
+      const validProj = projectEnvelopeToWeatherSnapshot({
+        envelope: validRes.envelope,
+        snapshotId: `wx-new01-valid-${spec.variable}`,
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(validProj.ok, true);
+      if (validProj.ok) {
+        spec.verifyValidProjected(validProj.snapshot);
+      }
+
+      // 2. Missing unit (deleted)
+      const missingPayload = buildEcmwfIfsPayload({ hours: 48 });
+      delete (missingPayload.hourly_units as Record<string, unknown>)[spec.variable];
+      const missingRes = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(missingPayload)),
+      });
+      assert.equal(missingRes.projectionEligible, false);
+      assert.ok(missingRes.blockedReasons.includes(spec.missingCode));
+      assert.ok(missingRes.envelope.coreSummary !== null);
+      spec.verifySummaryNull(missingRes.envelope.coreSummary);
+      assert.equal(hashOf(missingRes.envelope), missingRes.envelope.envelopeHash);
+
+      // 3. Empty string & whitespace-only units
+      for (const blank of ['', '   ']) {
+        const blankPayload = buildEcmwfIfsPayload({ hours: 48 });
+        (blankPayload.hourly_units as Record<string, unknown>)[spec.variable] = blank;
+        const blankRes = parseDefaultEcmwf({
+          rawResponseBytes: utf8Bytes(JSON.stringify(blankPayload)),
+        });
+        assert.equal(blankRes.projectionEligible, false);
+        assert.ok(blankRes.blockedReasons.includes(spec.missingCode));
+        assert.ok(blankRes.envelope.coreSummary !== null);
+        spec.verifySummaryNull(blankRes.envelope.coreSummary);
+      }
+
+      // 4. Unsupported & whitespace-padded units (raw evidence preserved)
+      for (const badUnit of spec.unsupportedUnits) {
+        const badPayload = buildEcmwfIfsPayload({ hours: 48 });
+        (badPayload.hourly_units as Record<string, unknown>)[spec.variable] = badUnit;
+        const badRes = parseDefaultEcmwf({
+          rawResponseBytes: utf8Bytes(JSON.stringify(badPayload)),
+        });
+        assert.equal(badRes.projectionEligible, false);
+        assert.ok(badRes.blockedReasons.includes(`${spec.invalidPrefix}${badUnit}`));
+        assert.equal(badRes.envelope.originalUnits[`hourly.${spec.variable}`], badUnit);
+        assert.ok(badRes.envelope.coreSummary !== null);
+        spec.verifySummaryNull(badRes.envelope.coreSummary);
+        assert.equal(hashOf(badRes.envelope), badRes.envelope.envelopeHash);
+      }
+
+      // 5. Non-string unit values
+      for (const nonString of [123, null, {}, [spec.expectedUnit]]) {
+        const nsPayload = buildEcmwfIfsPayload({ hours: 48 });
+        (nsPayload.hourly_units as Record<string, unknown>)[spec.variable] = nonString;
+        const nsRes = parseDefaultEcmwf({
+          rawResponseBytes: utf8Bytes(JSON.stringify(nsPayload)),
+        });
+        assert.equal(nsRes.projectionEligible, false);
+        assert.ok(nsRes.blockedReasons.includes(spec.missingCode));
+        assert.ok(nsRes.envelope.coreSummary !== null);
+        spec.verifySummaryNull(nsRes.envelope.coreSummary);
+      }
+
+      // 6. Missing/short numeric series values stay null (never coerced to 0)
+      const shortPayload = buildEcmwfIfsPayload({ hours: 48 });
+      (shortPayload.hourly as Record<string, unknown[]>)[spec.variable] = (
+        shortPayload.hourly as Record<string, unknown[]>
+      )[spec.variable].slice(0, 10);
+      const shortRes = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(shortPayload)),
+      });
+      assert.ok(shortRes.envelope.coreSummary !== null);
+      spec.verifySummaryNull(shortRes.envelope.coreSummary);
+
+      // 7. Malformed numeric value stays null and increments malformedValueCount (never coerced to 0)
+      const malformedPayload = buildEcmwfIfsPayload({ hours: 48 });
+      (malformedPayload.hourly as Record<string, unknown[]>)[spec.variable][2] = 'bad';
+      const malformedRes = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(malformedPayload)),
+      });
+      assert.ok(malformedRes.envelope.malformedValueCount >= 1);
+      assert.ok(malformedRes.envelope.coreSummary !== null);
+      spec.verifySummaryNull(malformedRes.envelope.coreSummary);
+
+      // 8. All-null numeric values stay null (never coerced to 0)
+      const nullPayload = buildEcmwfIfsPayload({ hours: 48 });
+      (nullPayload.hourly as Record<string, unknown[]>)[spec.variable] = Array(48).fill(null);
+      const nullRes = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(nullPayload)),
+      });
+      assert.ok(nullRes.envelope.coreSummary !== null);
+      spec.verifySummaryNull(nullRes.envelope.coreSummary);
+
+      // 9. Forged envelope with valid envelopeHash carrying populated coreSummary + invalid unit fails closed in projector
+      const baseParsed = parseDefaultEcmwf({
+        rawResponseBytes: utf8Bytes(JSON.stringify(buildEcmwfIfsPayload({ hours: 48 }))),
+      });
+      const forgedDraft = {
+        ...baseParsed.envelope,
+        originalUnits: {
+          ...baseParsed.envelope.originalUnits,
+          [`hourly.${spec.variable}`]: spec.forgedUnitValue,
+        },
+      };
+      const forgedEnv = {
+        ...forgedDraft,
+        envelopeHash: computeEnvelopeHash(forgedDraft),
+      };
+      const forgedProj = projectEnvelopeToWeatherSnapshot({
+        envelope: forgedEnv,
+        snapshotId: `wx-new01-forged-${spec.variable}`,
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(forgedProj.ok, false);
+      if (!forgedProj.ok) {
+        assert.ok(
+          forgedProj.reasons.includes(`${spec.invalidPrefix}${spec.forgedUnitValue}`)
+        );
+      }
+    });
+  }
+
+  it('NEW-01: reports all three core unit violations simultaneously with null summary fields', () => {
+    const payload = buildEcmwfIfsPayload({ hours: 48 });
+    (payload.hourly_units as Record<string, unknown>).temperature_2m = '°F';
+    (payload.hourly_units as Record<string, unknown>).relative_humidity_2m = 'fraction';
+    delete (payload.hourly_units as Record<string, unknown>).wind_speed_10m;
+    const res = parseDefaultEcmwf({ rawResponseBytes: utf8Bytes(JSON.stringify(payload)) });
+    assert.equal(res.projectionEligible, false);
+    assert.ok(res.blockedReasons.includes('INVALID_TEMPERATURE_2M_UNIT:°F'));
+    assert.ok(res.blockedReasons.includes('INVALID_RELATIVE_HUMIDITY_2M_UNIT:fraction'));
+    assert.ok(res.blockedReasons.includes('MISSING_WIND_SPEED_10M_UNIT'));
+    assert.ok(res.envelope.coreSummary !== null);
+    assert.equal(res.envelope.coreSummary.tempMeanC, null);
+    assert.equal(res.envelope.coreSummary.tempMinC, null);
+    assert.equal(res.envelope.coreSummary.tempMaxC, null);
+    assert.equal(res.envelope.coreSummary.humidityPct, null);
+    assert.equal(res.envelope.coreSummary.windSpeedKmh, null);
+    assert.equal(hashOf(res.envelope), res.envelope.envelopeHash);
+  });
+});
+
+// ===========================================================================
+// Suite 34 — NEW-02 & D-01: Hostile Getter / Proxy Guards & Replay Parity
+// ===========================================================================
+describe('34. NEW-02 & D-01 hostile getter/Proxy guards and deduplicated failures', () => {
+  it('NEW-02: projector catches throwing getters on origin, rainSummary, and precipitationSummary', () => {
+    const base = parseDefaultEcmwf().envelope;
+    for (const prop of ['origin', 'rainSummary', 'precipitationSummary'] as const) {
+      const hostile = { ...base } as Record<string, unknown>;
+      Object.defineProperty(hostile, prop, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error(`HOSTILE_GETTER_${prop}`);
+        },
+      });
+      const res = projectEnvelopeToWeatherSnapshot({
+        envelope: hostile as unknown as typeof base,
+        snapshotId: `wx-hostile-${prop}`,
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(res.ok, false);
+      if (!res.ok) {
+        assert.ok(
+          res.reasons.some((r) => r.startsWith('ENVELOPE_INSPECTION_FAILED:')),
+          `expected ENVELOPE_INSPECTION_FAILED for ${prop}, got ${JSON.stringify(res.reasons)}`
+        );
+      }
+    }
+  });
+
+  it('NEW-02: projector catches Proxy throwing from ownKeys, get, and getOwnPropertyDescriptor', () => {
+    const base = parseDefaultEcmwf().envelope;
+    const trapFactories: Array<[string, ProxyHandler<typeof base>]> = [
+      [
+        'ownKeys',
+        {
+          ownKeys() {
+            throw new Error('HOSTILE_PROXY_OWNKEYS');
+          },
+        },
+      ],
+      [
+        'get',
+        {
+          get() {
+            throw new Error('HOSTILE_PROXY_GET');
+          },
+        },
+      ],
+      [
+        'getOwnPropertyDescriptor',
+        {
+          getOwnPropertyDescriptor() {
+            throw new Error('HOSTILE_PROXY_DESC');
+          },
+        },
+      ],
+    ];
+
+    for (const [trapName, handler] of trapFactories) {
+      const proxyEnv = new Proxy(base, handler);
+      const res = projectEnvelopeToWeatherSnapshot({
+        envelope: proxyEnv,
+        snapshotId: `wx-proxy-${trapName}`,
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(res.ok, false);
+      if (!res.ok) {
+        assert.ok(
+          res.reasons.some((r) => r.startsWith('ENVELOPE_INSPECTION_FAILED:')),
+          `expected ENVELOPE_INSPECTION_FAILED for ${trapName}, got ${JSON.stringify(res.reasons)}`
+        );
+      }
+    }
+  });
+
+  it('NEW-02: verifyRecommendationReplay catches hostile throwing getters and Proxy on weatherSnapshot', () => {
+    const rawResponseBytes = utf8Bytes(JSON.stringify(buildEcmwfIfsPayload()));
+    const rawMetaBytes = buildMetaBytes({ last_run_availability_time: T_ECMWF_IFS_AVAIL_UNIX });
+    const parsed = parseDefaultEcmwf({ rawResponseBytes, rawMetaBytes });
+    const proj = projectEnvelopeToWeatherSnapshot({
+      envelope: parsed.envelope,
+      snapshotId: 'wx-new02-replay',
+      evaluatedAtUtc: T_EVAL_UTC,
+    });
+    assert.equal(proj.ok, true);
+    if (!proj.ok) return;
+
+    const bridge = evaluateFieldDecisionThroughBridge({
+      recommendationId: 'rec-new02-replay',
+      farm: makeTestFarm(),
+      field: makeTestField(),
+      reading: makeRealReading(),
+      calibration: makeRealCalibration(),
+      weather: proj.snapshot,
+      evaluatedAtUtc: T_EVAL_UTC,
+      context: 'REAL_ADVISORY',
+    });
+    const trace = buildRecommendationEvaluationTrace({
+      id: 'trace-new02-replay',
+      bridgeOutput: bridge,
+      envelope: proj.linkedEnvelope,
+      weatherSnapshot: proj.snapshot,
+      recordedAtUtc: T_EVAL_UTC,
+    });
+
+    // Hostile getter on weatherSnapshot.freshness / forecastRainfall / id
+    const snapCases: Array<{
+      prop: 'freshness' | 'forecastRainfall' | 'id';
+      expectStep5Fail: boolean;
+      expectStep6Fail: boolean;
+      expectedFailure: string;
+    }> = [
+      {
+        prop: 'freshness',
+        expectStep5Fail: false,
+        expectStep6Fail: true,
+        expectedFailure: 'STEP6_WEATHER_SNAPSHOT_INSPECTION_FAILED',
+      },
+      {
+        prop: 'forecastRainfall',
+        expectStep5Fail: false,
+        expectStep6Fail: true,
+        expectedFailure: 'STEP6_WEATHER_SNAPSHOT_INSPECTION_FAILED',
+      },
+      {
+        prop: 'id',
+        expectStep5Fail: true,
+        expectStep6Fail: false,
+        expectedFailure: 'STEP5_LINKAGE_INSPECTION_FAILED',
+      },
+    ];
+
+    for (const tc of snapCases) {
+      const hostileSnap = { ...proj.snapshot } as Record<string, unknown>;
+      Object.defineProperty(hostileSnap, tc.prop, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error(`HOSTILE_SNAP_${tc.prop}`);
+        },
+      });
+      const replay = verifyRecommendationReplay({
+        recommendation: bridge.record,
+        trace,
+        envelope: proj.linkedEnvelope,
+        weatherSnapshot: hostileSnap as unknown as typeof proj.snapshot,
+        rawResponseBytes,
+        rawMetaBytes,
+        reprojectEvaluatedAtUtc: T_EVAL_UTC,
+        reprojectFromCache: false,
+        reprojectForecastRainfallSourceMethod: 'GRIDDED_MODEL',
+      });
+      assert.equal(replay.ok, false);
+      if (tc.expectStep5Fail) {
+        assert.equal(replay.steps.step5CrossEntityLinkage, false);
+      }
+      if (tc.expectStep6Fail) {
+        assert.equal(replay.steps.step6ProjectorParity, false);
+      }
+      assert.ok(
+        replay.failures.includes(tc.expectedFailure),
+        `expected ${tc.expectedFailure} for ${tc.prop}, got ${JSON.stringify(replay.failures)}`
+      );
+    }
+
+    // Hostile Proxy on weatherSnapshot (throwing get trap triggers during replay inspection)
+    const hostileProxySnap = new Proxy(proj.snapshot, {
+      get() {
+        throw new Error('HOSTILE_SNAP_PROXY');
+      },
+    });
+    const proxyReplay = verifyRecommendationReplay({
+      recommendation: bridge.record,
+      trace,
+      envelope: proj.linkedEnvelope,
+      weatherSnapshot: hostileProxySnap,
+      rawResponseBytes,
+      rawMetaBytes,
+      reprojectEvaluatedAtUtc: T_EVAL_UTC,
+      reprojectFromCache: false,
+      reprojectForecastRainfallSourceMethod: 'GRIDDED_MODEL',
+    });
+    assert.equal(proxyReplay.ok, false);
+    assert.equal(proxyReplay.steps.step5CrossEntityLinkage, false);
+    assert.equal(proxyReplay.steps.step6ProjectorParity, false);
+    assert.ok(proxyReplay.failures.includes('STEP5_LINKAGE_INSPECTION_FAILED'));
+    assert.ok(proxyReplay.failures.includes('STEP6_WEATHER_SNAPSHOT_INSPECTION_FAILED'));
+  });
+
+  it('D-01: ordinary malformed inputs still return deduplicated structured failures', () => {
+    for (const bad of [null, undefined, 'bad', 42, [], {}]) {
+      const res = projectEnvelopeToWeatherSnapshot({
+        envelope: bad as unknown as ReturnType<typeof parseDefaultEcmwf>['envelope'],
+        snapshotId: 'wx-d01-recheck',
+        evaluatedAtUtc: T_EVAL_UTC,
+      });
+      assert.equal(res.ok, false);
+      if (!res.ok) {
+        assert.equal(res.reasons.length, new Set(res.reasons).size);
+        assert.ok(res.reasons.every((r) => r.startsWith('ENVELOPE_SCHEMA_INVALID:')));
+      }
+    }
+  });
+});
+
+// ===========================================================================
+// Suite 35 — NEW-03: Repository Append Pre-Validation & Exception Boundary
+// ===========================================================================
+describe('35. NEW-03 repository append validates before reading farmId or mutating state', () => {
+  it('envelopes.append rejects malformed and hostile inputs without TypeError or state mutation', async () => {
+    const repos = createInMemoryWeatherFoundationRepositories(createInMemoryRepositories());
+    const validEnv = parseDefaultEcmwf().envelope;
+    const hostileGetterEnv = { ...validEnv } as Record<string, unknown>;
+    Object.defineProperty(hostileGetterEnv, 'farmId', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('HOSTILE_ENV_FARM_ID');
+      },
+    });
+    const hostileProxyEnv = new Proxy(validEnv, {
+      ownKeys() {
+        throw new Error('HOSTILE_ENV_PROXY');
+      },
+    });
+
+    const badInputs: unknown[] = [
+      null,
+      undefined,
+      'str',
+      42,
+      true,
+      [],
+      {},
+      { ...validEnv, farmId: undefined },
+      { ...validEnv, farmId: '' },
+      { ...validEnv, farmId: '   ' },
+      { ...validEnv, precipitationSummary: 'not-an-object' },
+      hostileGetterEnv,
+      hostileProxyEnv,
+    ];
+
+    for (const bad of badInputs) {
+      await assert.rejects(
+        () => repos.envelopes.append(bad as unknown as typeof validEnv),
+        (err: unknown) => {
+          assert.ok(err instanceof Error);
+          assert.equal(err instanceof TypeError, false);
+          assert.ok(
+            err.message.startsWith('Invalid WeatherIngestionEnvelope:'),
+            `unexpected message: ${err.message}`
+          );
+          return true;
+        }
+      );
+    }
+
+    assert.deepEqual(await repos.envelopes.listByFarm('farm-nashik-01'), []);
+  });
+
+  it('traces.append rejects malformed and hostile inputs without TypeError or state mutation', async () => {
+    const repos = createInMemoryWeatherFoundationRepositories(createInMemoryRepositories());
+    const parsed = parseDefaultEcmwf();
+    const proj = projectEnvelopeToWeatherSnapshot({
+      envelope: parsed.envelope,
+      snapshotId: 'wx-new03-trace',
+      evaluatedAtUtc: T_EVAL_UTC,
+    });
+    assert.equal(proj.ok, true);
+    if (!proj.ok) return;
+
+    const bridge = evaluateFieldDecisionThroughBridge({
+      recommendationId: 'rec-new03-trace',
+      farm: makeTestFarm(),
+      field: makeTestField(),
+      reading: makeRealReading(),
+      calibration: makeRealCalibration(),
+      weather: proj.snapshot,
+      evaluatedAtUtc: T_EVAL_UTC,
+      context: 'REAL_ADVISORY',
+    });
+    const validTrace = buildRecommendationEvaluationTrace({
+      id: 'trace-new03-valid',
+      bridgeOutput: bridge,
+      envelope: proj.linkedEnvelope,
+      weatherSnapshot: proj.snapshot,
+      recordedAtUtc: T_EVAL_UTC,
+    });
+
+    const hostileGetterTrace = { ...validTrace } as Record<string, unknown>;
+    Object.defineProperty(hostileGetterTrace, 'farmId', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('HOSTILE_TRACE_FARM_ID');
+      },
+    });
+    const hostileProxyTrace = new Proxy(validTrace, {
+      get() {
+        throw new Error('HOSTILE_TRACE_PROXY');
+      },
+    });
+
+    const badInputs: unknown[] = [
+      null,
+      undefined,
+      'str',
+      42,
+      true,
+      [],
+      {},
+      { ...validTrace, farmId: undefined },
+      { ...validTrace, farmId: '' },
+      { ...validTrace, farmId: '   ' },
+      { ...validTrace, rainfallPolicySnapshot: 'bad' },
+      hostileGetterTrace,
+      hostileProxyTrace,
+    ];
+
+    for (const bad of badInputs) {
+      await assert.rejects(
+        () => repos.traces.append(bad as unknown as typeof validTrace),
+        (err: unknown) => {
+          assert.ok(err instanceof Error);
+          assert.equal(err instanceof TypeError, false);
+          assert.ok(
+            err.message.startsWith('Invalid RecommendationEvaluationTrace:'),
+            `unexpected message: ${err.message}`
+          );
+          return true;
+        }
+      );
+    }
+
+    assert.deepEqual(await repos.traces.listByFarm('farm-nashik-01'), []);
+  });
+});
+
+// ===========================================================================
+// Suite 36 — NEW-04: Strict Window Configuration Bounds Validation
+// ===========================================================================
+describe('36. NEW-04 strict targetWindowHours, step, and horizon validation', () => {
+  const hashOf = (env: ReturnType<typeof parseDefaultEcmwf>['envelope']) => {
+    const { envelopeHash: _unused, ...rest } = env;
+    void _unused;
+    return computeEnvelopeHash(rest);
+  };
+
+  it('accepts omitted (default 24h) and explicit positive integer targetWindowHours', () => {
+    const omitted = parseDefaultEcmwf();
+    assert.equal(omitted.projectionEligible, true);
+    assert.equal(omitted.envelope.precipitationSummary?.slotCount, 24);
+
+    const explicit12 = parseDefaultEcmwf({ targetWindowHours: 12 });
+    assert.equal(explicit12.projectionEligible, true);
+    assert.equal(explicit12.envelope.precipitationSummary?.slotCount, 12);
+  });
+
+  it('rejects invalid targetWindowHours deterministically without clamping or canonicalizeJson throw', () => {
+    const invalidValues: unknown[] = [12.5, 0, -5, Number.NaN, Infinity, -Infinity, '24', null, {}];
+    for (const bad of invalidValues) {
+      const res = parseDefaultEcmwf({
+        targetWindowHours: bad as unknown as number,
+      });
+      assert.equal(res.projectionEligible, false);
+      assert.equal(res.envelope.envelopePurpose, 'FAILED_ATTEMPT');
+      assert.equal(res.envelope.failureReasonCode, 'INVALID_TARGET_WINDOW_HOURS');
+      assert.deepEqual(res.blockedReasons, ['INVALID_TARGET_WINDOW_HOURS']);
+      assert.equal(hashOf(res.envelope), res.envelope.envelopeHash);
+    }
+  });
+
+  it('rejects invalid expectedHourlyStepSeconds and requestedHorizonHours deterministically', () => {
+    for (const badStep of [0, -3600, 1.5, Number.NaN, Infinity]) {
+      const res = parseDefaultEcmwf({ expectedHourlyStepSeconds: badStep });
+      assert.equal(res.projectionEligible, false);
+      assert.equal(res.envelope.envelopePurpose, 'FAILED_ATTEMPT');
+      assert.equal(res.envelope.failureReasonCode, 'INVALID_EXPECTED_HOURLY_STEP_SECONDS');
+      assert.deepEqual(res.blockedReasons, ['INVALID_EXPECTED_HOURLY_STEP_SECONDS']);
+      assert.equal(hashOf(res.envelope), res.envelope.envelopeHash);
+    }
+
+    for (const badHorizon of [-1, Number.NaN, Infinity, -Infinity]) {
+      const res = parseDefaultEcmwf({ requestedHorizonHours: badHorizon });
+      assert.equal(res.projectionEligible, false);
+      assert.equal(res.envelope.envelopePurpose, 'FAILED_ATTEMPT');
+      assert.equal(res.envelope.failureReasonCode, 'INVALID_REQUESTED_HORIZON_HOURS');
+      assert.deepEqual(res.blockedReasons, ['INVALID_REQUESTED_HORIZON_HOURS']);
+      assert.equal(hashOf(res.envelope), res.envelope.envelopeHash);
+    }
+  });
+});
 

@@ -71,7 +71,19 @@ const ACCEPTED_UTC_TIMEZONES: ReadonlySet<string> = new Set([
 const SHORTWAVE_DAILY_UNITS: ReadonlySet<string> = new Set(['MJ/m²', 'MJ/m2']);
 const SHORTWAVE_HOURLY_UNITS: ReadonlySet<string> = new Set(['W/m²', 'W/m2']);
 const SOIL_MOISTURE_UNITS: ReadonlySet<string> = new Set(['m³/m³', 'm3/m3']);
+const TEMPERATURE_UNITS: ReadonlySet<string> = new Set(['°C']);
+const HUMIDITY_UNITS: ReadonlySet<string> = new Set(['%']);
+const WIND_SPEED_UNITS: ReadonlySet<string> = new Set(['km/h']);
 const DEFAULT_HOURLY_STEP_SECONDS = 3600;
+
+/**
+ * Extracts a raw provider unit token verbatim without trimming (D-03).
+ * Whitespace-only/missing values become null (-> 'missing'); whitespace-padded
+ * strings like " mm " are preserved verbatim and rejected by exact unit checks.
+ */
+function resolveRawUnit(rawUnit: unknown): string | null {
+  return typeof rawUnit === 'string' && rawUnit.trim().length > 0 ? rawUnit : null;
+}
 
 export interface OpenMeteoModelSpec {
   readonly requestedModelId: string;
@@ -714,13 +726,15 @@ function summarizePrecipitationWindow(params: {
   }
 
   const label = params.fieldLabel ?? 'PRECIP';
-  const rawUnit = params.unit;
-  const resolvedUnit =
-    typeof rawUnit === 'string' && rawUnit.trim().length > 0 ? rawUnit : null;
+  const resolvedUnit = resolveRawUnit(params.unit);
   const unitMissing = resolvedUnit === null;
-  // F-21: Require explicit 'mm' unit evidence; never default missing units to 'mm'.
+  // F-21 & D-03: Require exact literal 'mm' unit evidence; never default or trim units.
   const unitValid = resolvedUnit === 'mm';
+  // D-06: Distinguish insufficient data length (short forecast) from an actual timeline discontinuity.
+  // - `contiguous`: full target window exists and is contiguous (required for non-null totalMmOrNull).
+  // - `availableContiguous`: the actually present slots [0..sliceLen-1] are contiguous (required to avoid *_WINDOW_DISCONTINUOUS).
   const contiguous = hasWindowContiguity(params.timesUtc, params.targetSlots, params.expectedStepMs);
+  const availableContiguous = hasWindowContiguity(params.timesUtc, sliceLen, params.expectedStepMs);
   let nonNullCount = 0;
   let sum = 0;
   let hasNegativeValue = false;
@@ -749,6 +763,11 @@ function summarizePrecipitationWindow(params: {
   const validTotal =
     isComplete && contiguous && unitValid && !hasNegativeValue && !hasMalformedInWindow;
 
+  // D-08: Use field-specific diagnostics so rain-only errors never imply precipitation is invalid.
+  const negCode = label === 'RAIN' ? 'NEGATIVE_RAIN_VALUE' : 'NEGATIVE_PRECIPITATION_VALUE';
+  const malCode = label === 'RAIN' ? 'MALFORMED_RAIN_VALUE' : 'MALFORMED_PRECIPITATION_VALUE';
+  const discCode = label === 'RAIN' ? 'RAIN_WINDOW_DISCONTINUOUS' : 'PRECIPITATION_WINDOW_DISCONTINUOUS';
+
   const invalidReasons: string[] = [];
   if (unitMissing) {
     invalidReasons.push(`MISSING_${label}_UNIT`);
@@ -756,13 +775,13 @@ function summarizePrecipitationWindow(params: {
     invalidReasons.push(`INVALID_${label}_UNIT:${resolvedUnit}`);
   }
   if (hasNegativeValue) {
-    invalidReasons.push('NEGATIVE_PRECIPITATION_VALUE');
+    invalidReasons.push(negCode);
   }
   if (hasMalformedInWindow) {
-    invalidReasons.push('MALFORMED_PRECIPITATION_VALUE');
+    invalidReasons.push(malCode);
   }
-  if (!contiguous) {
-    invalidReasons.push('PRECIPITATION_WINDOW_DISCONTINUOUS');
+  if (!availableContiguous) {
+    invalidReasons.push(discCode);
   }
 
   const windowFromUtc = params.timesUtc[0] ?? null;
@@ -803,6 +822,7 @@ function buildCoreSummary(params: {
   targetSlots: number;
   expectedStepMs: number;
   dailyMalformedCounter: { count: number };
+  invalidUnitReasons: string[];
 }): CoreMeteorologicalSummary | null {
   const tempSeries = params.hourlySeriesMap.get('temperature_2m') ?? null;
   const rhSeries = params.hourlySeriesMap.get('relative_humidity_2m') ?? null;
@@ -818,77 +838,105 @@ function buildCoreSummary(params: {
     params.expectedStepMs
   );
 
+  // NEW-01: Require explicit, exact SI/contract units for core meteorological series.
+  // Never interpret Fahrenheit/Kelvin as °C, fraction as %, or mph/m/s/knots as km/h.
   let tempMinC: number | null = null;
   let tempMaxC: number | null = null;
   let tempMeanC: number | null = null;
-  if (tempSeries && windowContiguous) {
-    const validTemps: number[] = [];
-    let malformedInWindow = false;
-    for (let i = 0; i < Math.min(sliceEnd, tempSeries.values.length); i += 1) {
-      if (tempSeries.malformedIndices.has(i)) {
-        malformedInWindow = true;
-        break;
+  if (tempSeries) {
+    const resolvedTempUnit = resolveRawUnit(params.hourlyUnits.temperature_2m);
+    const tempUnitOk =
+      resolvedTempUnit !== null && TEMPERATURE_UNITS.has(resolvedTempUnit);
+    if (resolvedTempUnit === null) {
+      params.invalidUnitReasons.push('MISSING_TEMPERATURE_2M_UNIT');
+    } else if (!tempUnitOk) {
+      params.invalidUnitReasons.push(`INVALID_TEMPERATURE_2M_UNIT:${resolvedTempUnit}`);
+    } else if (windowContiguous) {
+      const validTemps: number[] = [];
+      let malformedInWindow = false;
+      for (let i = 0; i < Math.min(sliceEnd, tempSeries.values.length); i += 1) {
+        if (tempSeries.malformedIndices.has(i)) {
+          malformedInWindow = true;
+          break;
+        }
+        const v = tempSeries.values[i];
+        if (v !== null) validTemps.push(v);
       }
-      const v = tempSeries.values[i];
-      if (v !== null) validTemps.push(v);
-    }
-    if (!malformedInWindow && validTemps.length === params.targetSlots && validTemps.length > 0) {
-      tempMinC = roundNumber(Math.min(...validTemps), 2);
-      tempMaxC = roundNumber(Math.max(...validTemps), 2);
-      tempMeanC = roundNumber(
-        validTemps.reduce((acc, v) => acc + v, 0) / validTemps.length,
-        2
-      );
-      if (tempMeanC < tempMinC) tempMeanC = tempMinC;
-      if (tempMeanC > tempMaxC) tempMeanC = tempMaxC;
+      if (!malformedInWindow && validTemps.length === params.targetSlots && validTemps.length > 0) {
+        tempMinC = roundNumber(Math.min(...validTemps), 2);
+        tempMaxC = roundNumber(Math.max(...validTemps), 2);
+        tempMeanC = roundNumber(
+          validTemps.reduce((acc, v) => acc + v, 0) / validTemps.length,
+          2
+        );
+        if (tempMeanC < tempMinC) tempMeanC = tempMinC;
+        if (tempMeanC > tempMaxC) tempMeanC = tempMaxC;
+      }
     }
   }
 
   let humidityPct: number | null = null;
-  if (rhSeries && windowContiguous) {
-    const validRh: number[] = [];
-    let badInWindow = false;
-    for (let i = 0; i < Math.min(sliceEnd, rhSeries.values.length); i += 1) {
-      if (rhSeries.malformedIndices.has(i)) {
-        badInWindow = true;
-        break;
+  if (rhSeries) {
+    const resolvedRhUnit = resolveRawUnit(params.hourlyUnits.relative_humidity_2m);
+    const rhUnitOk = resolvedRhUnit !== null && HUMIDITY_UNITS.has(resolvedRhUnit);
+    if (resolvedRhUnit === null) {
+      params.invalidUnitReasons.push('MISSING_RELATIVE_HUMIDITY_2M_UNIT');
+    } else if (!rhUnitOk) {
+      params.invalidUnitReasons.push(`INVALID_RELATIVE_HUMIDITY_2M_UNIT:${resolvedRhUnit}`);
+    } else if (windowContiguous) {
+      const validRh: number[] = [];
+      let badInWindow = false;
+      for (let i = 0; i < Math.min(sliceEnd, rhSeries.values.length); i += 1) {
+        if (rhSeries.malformedIndices.has(i)) {
+          badInWindow = true;
+          break;
+        }
+        const v = rhSeries.values[i];
+        if (v !== null && (v < 0 || v > 100)) {
+          badInWindow = true;
+          break;
+        }
+        if (v !== null) validRh.push(v);
       }
-      const v = rhSeries.values[i];
-      if (v !== null && (v < 0 || v > 100)) {
-        badInWindow = true;
-        break;
+      if (!badInWindow && validRh.length === params.targetSlots && validRh.length > 0) {
+        humidityPct = roundNumber(
+          validRh.reduce((acc, v) => acc + v, 0) / validRh.length,
+          2
+        );
       }
-      if (v !== null) validRh.push(v);
-    }
-    if (!badInWindow && validRh.length === params.targetSlots && validRh.length > 0) {
-      humidityPct = roundNumber(
-        validRh.reduce((acc, v) => acc + v, 0) / validRh.length,
-        2
-      );
     }
   }
 
   let windSpeedKmh: number | null = null;
-  if (windSeries && windowContiguous) {
-    const validWind: number[] = [];
-    let badInWindow = false;
-    for (let i = 0; i < Math.min(sliceEnd, windSeries.values.length); i += 1) {
-      if (windSeries.malformedIndices.has(i)) {
-        badInWindow = true;
-        break;
+  if (windSeries) {
+    const resolvedWindUnit = resolveRawUnit(params.hourlyUnits.wind_speed_10m);
+    const windUnitOk =
+      resolvedWindUnit !== null && WIND_SPEED_UNITS.has(resolvedWindUnit);
+    if (resolvedWindUnit === null) {
+      params.invalidUnitReasons.push('MISSING_WIND_SPEED_10M_UNIT');
+    } else if (!windUnitOk) {
+      params.invalidUnitReasons.push(`INVALID_WIND_SPEED_10M_UNIT:${resolvedWindUnit}`);
+    } else if (windowContiguous) {
+      const validWind: number[] = [];
+      let badInWindow = false;
+      for (let i = 0; i < Math.min(sliceEnd, windSeries.values.length); i += 1) {
+        if (windSeries.malformedIndices.has(i)) {
+          badInWindow = true;
+          break;
+        }
+        const v = windSeries.values[i];
+        if (v !== null && v < 0) {
+          badInWindow = true;
+          break;
+        }
+        if (v !== null) validWind.push(v);
       }
-      const v = windSeries.values[i];
-      if (v !== null && v < 0) {
-        badInWindow = true;
-        break;
+      if (!badInWindow && validWind.length === params.targetSlots && validWind.length > 0) {
+        windSpeedKmh = roundNumber(
+          validWind.reduce((acc, v) => acc + v, 0) / validWind.length,
+          2
+        );
       }
-      if (v !== null) validWind.push(v);
-    }
-    if (!badInWindow && validWind.length === params.targetSlots && validWind.length > 0) {
-      windSpeedKmh = roundNumber(
-        validWind.reduce((acc, v) => acc + v, 0) / validWind.length,
-        2
-      );
     }
   }
 
@@ -902,8 +950,9 @@ function buildCoreSummary(params: {
     const dailySw = parseFiniteNumericArrayWithStats(params.daily.shortwave_radiation_sum);
     if (dailySw) {
       params.dailyMalformedCounter.count += dailySw.malformedIndices.size;
-      const dailyUnit = params.dailyUnits.shortwave_radiation_sum;
-      const unitOk = dailyUnit !== undefined && SHORTWAVE_DAILY_UNITS.has(dailyUnit);
+      const resolvedDailySwUnit = resolveRawUnit(params.dailyUnits.shortwave_radiation_sum);
+      const unitOk =
+        resolvedDailySwUnit !== null && SHORTWAVE_DAILY_UNITS.has(resolvedDailySwUnit);
       if (
         unitOk &&
         matchingDailyIdx >= 0 &&
@@ -918,12 +967,8 @@ function buildCoreSummary(params: {
     }
   }
   if (shortwaveRadiationSumMJm2 === null && swSeries && windowContiguous) {
-    const hourlyUnit = params.hourlyUnits.shortwave_radiation;
-    const resolvedHourlyUnit =
-      typeof hourlyUnit === 'string' && hourlyUnit.trim().length > 0
-        ? hourlyUnit
-        : null;
-    // N-02: Require explicit shortwave radiation unit evidence; never assume missing unit is W/m².
+    const resolvedHourlyUnit = resolveRawUnit(params.hourlyUnits.shortwave_radiation);
+    // N-02 & D-03: Require exact shortwave radiation unit evidence; never trim or assume W/m².
     const hourlyUnitOk =
       resolvedHourlyUnit !== null && SHORTWAVE_HOURLY_UNITS.has(resolvedHourlyUnit);
     if (hourlyUnitOk) {
@@ -984,11 +1029,7 @@ function buildProviderEtoSummary(params: {
     const dailyEto = parseFiniteNumericArrayWithStats(params.daily.et0_fao_evapotranspiration);
     if (dailyEto && dailyEto.values.length > 0) {
       params.dailyMalformedCounter.count += dailyEto.malformedIndices.size;
-      const dailyUnit = params.dailyUnits.et0_fao_evapotranspiration;
-      const resolvedDailyUnit =
-        typeof dailyUnit === 'string' && dailyUnit.trim().length > 0
-          ? dailyUnit
-          : null;
+      const resolvedDailyUnit = resolveRawUnit(params.dailyUnits.et0_fao_evapotranspiration);
       const unitOk = resolvedDailyUnit === 'mm';
       const aligned = matchingDailyIdx >= 0 && matchingDailyIdx < dailyEto.values.length;
       const alignedVal =
@@ -1016,12 +1057,8 @@ function buildProviderEtoSummary(params: {
   const hourlyEto = params.hourlySeriesMap.get('et0_fao_evapotranspiration') ?? null;
   if (hourlyEto && hourlyEto.values.length > 0) {
     const sliceEnd = Math.min(params.targetSlots, hourlyEto.values.length);
-    const hourlyUnit = params.hourlyUnits.et0_fao_evapotranspiration;
-    const resolvedUnit =
-      typeof hourlyUnit === 'string' && hourlyUnit.trim().length > 0
-        ? hourlyUnit
-        : null;
-    // F-21: Require explicit 'mm' unit evidence; never assume missing hourly ET0 unit is 'mm'.
+    const resolvedUnit = resolveRawUnit(params.hourlyUnits.et0_fao_evapotranspiration);
+    // F-21 & D-03: Require exact literal 'mm' unit evidence; never trim or assume hourly ET0 unit.
     const unitOk = resolvedUnit === 'mm';
     const contiguous = hasWindowContiguity(
       params.hourlyTimesUtc,
@@ -1080,13 +1117,37 @@ export function parseOpenMeteoForecastToEnvelope(
   const licenceAndAttribution =
     input.licenceAndAttribution ?? OPEN_METEO_FREE_TIER_LICENCE;
   const fallbackLineage = input.fallbackLineage ?? NO_FALLBACK_LINEAGE;
-  const targetWindowHours = input.targetWindowHours ?? 24;
+
+  // NEW-04: Validate window configuration strictly BEFORE any arithmetic, slicing, or canonicalization.
+  const rawTargetWindowHours: unknown = input.targetWindowHours;
+  const targetWindowInvalid =
+    rawTargetWindowHours !== undefined &&
+    (typeof rawTargetWindowHours !== 'number' ||
+      !Number.isFinite(rawTargetWindowHours) ||
+      !Number.isInteger(rawTargetWindowHours) ||
+      rawTargetWindowHours <= 0);
+  const rawExpectedStepSeconds: unknown = input.expectedHourlyStepSeconds;
+  const expectedStepInvalid =
+    rawExpectedStepSeconds !== undefined &&
+    (typeof rawExpectedStepSeconds !== 'number' ||
+      !Number.isFinite(rawExpectedStepSeconds) ||
+      !Number.isInteger(rawExpectedStepSeconds) ||
+      rawExpectedStepSeconds <= 0);
+  const rawRequestedHorizonHours: unknown = input.requestedHorizonHours;
+  const requestedHorizonInvalid =
+    typeof rawRequestedHorizonHours !== 'number' ||
+    !Number.isFinite(rawRequestedHorizonHours) ||
+    rawRequestedHorizonHours < 0;
+
+  const safeRequestedHorizonHours = requestedHorizonInvalid ? 0 : input.requestedHorizonHours;
+  const targetWindowHours =
+    rawTargetWindowHours === undefined ? 24 : targetWindowInvalid ? 24 : input.targetWindowHours!;
   const expectedStepSeconds =
-    input.expectedHourlyStepSeconds !== undefined &&
-    Number.isInteger(input.expectedHourlyStepSeconds) &&
-    input.expectedHourlyStepSeconds > 0
-      ? input.expectedHourlyStepSeconds
-      : DEFAULT_HOURLY_STEP_SECONDS;
+    rawExpectedStepSeconds === undefined
+      ? DEFAULT_HOURLY_STEP_SECONDS
+      : expectedStepInvalid
+      ? DEFAULT_HOURLY_STEP_SECONDS
+      : input.expectedHourlyStepSeconds!;
   const expectedStepMs = expectedStepSeconds * 1000;
 
   // Optional raw meta.json parsing (hashes raw bytes untouched; NEVER fabricates metaEndpoint — F-10).
@@ -1187,7 +1248,7 @@ export function parseOpenMeteoForecastToEnvelope(
       timezone: input.timezone,
       validFromUtc: null,
       validToUtc: null,
-      requestedHorizonHours: input.requestedHorizonHours,
+      requestedHorizonHours: safeRequestedHorizonHours,
       coreCoverageStartUtc: null,
       coreCoverageEndUtc: null,
       variableAvailability: [],
@@ -1214,6 +1275,28 @@ export function parseOpenMeteoForecastToEnvelope(
       aliasedSoilLayers: [],
     };
   };
+
+  // NEW-04: Reject invalid window configuration deterministically before decoding/parsing/canonicalizing.
+  if (targetWindowInvalid) {
+    return buildFailedEnvelope({ failureReasonCode: 'INVALID_TARGET_WINDOW_HOURS' });
+  }
+  if (expectedStepInvalid) {
+    return buildFailedEnvelope({ failureReasonCode: 'INVALID_EXPECTED_HOURLY_STEP_SECONDS' });
+  }
+  if (requestedHorizonInvalid) {
+    return buildFailedEnvelope({ failureReasonCode: 'INVALID_REQUESTED_HORIZON_HOURS' });
+  }
+
+  // NEW-04: Reject invalid window configuration deterministically before decoding/parsing/canonicalizing.
+  if (targetWindowInvalid) {
+    return buildFailedEnvelope({ failureReasonCode: 'INVALID_TARGET_WINDOW_HOURS' });
+  }
+  if (expectedStepInvalid) {
+    return buildFailedEnvelope({ failureReasonCode: 'INVALID_EXPECTED_HOURLY_STEP_SECONDS' });
+  }
+  if (requestedHorizonInvalid) {
+    return buildFailedEnvelope({ failureReasonCode: 'INVALID_REQUESTED_HORIZON_HOURS' });
+  }
 
   // HTTP error responses become FAILED_ATTEMPT envelopes preserving raw error bytes digest.
   if (input.httpStatus < 200 || input.httpStatus >= 300) {
@@ -1541,9 +1624,10 @@ export function parseOpenMeteoForecastToEnvelope(
     );
   }
 
-  const targetSlots = Math.max(1, Math.round((targetWindowHours * 3600) / expectedStepSeconds));
-  const slots48h = Math.max(1, Math.round((48 * 3600) / expectedStepSeconds));
+  const targetSlots = Math.round((targetWindowHours * 3600) / expectedStepSeconds);
+  const slots48h = Math.round((48 * 3600) / expectedStepSeconds);
   const dailyMalformedCounter = { count: 0 };
+  const invalidCoreUnitReasons: string[] = [];
 
   const coreSummary = buildCoreSummary({
     hourlySeriesMap,
@@ -1555,6 +1639,7 @@ export function parseOpenMeteoForecastToEnvelope(
     targetSlots,
     expectedStepMs,
     dailyMalformedCounter,
+    invalidUnitReasons: invalidCoreUnitReasons,
   });
 
   const pushBlockedReason = (reason: string): void => {
@@ -1562,6 +1647,9 @@ export function parseOpenMeteoForecastToEnvelope(
       blockedReasons.push(reason);
     }
   };
+  for (const reason of invalidCoreUnitReasons) {
+    pushBlockedReason(reason);
+  }
 
   const precipRes = summarizePrecipitationWindow({
     series: hourlySeriesMap.get('precipitation') ?? null,
@@ -1596,7 +1684,9 @@ export function parseOpenMeteoForecastToEnvelope(
     }
   }
 
-  // F-13 & N-01: Deterministic hash-bound 48h precipitation & rain summaries.
+  // F-13, N-01, D-06: Deterministic hash-bound 48h precipitation & rain summaries.
+  // Short windows (< slots48h) omit 48h summaries and do not emit discontinuity errors,
+  // while still blocking on missing/invalid units, negative values, or malformed values.
   const hasFull48hWindow = hourlyTimesUtc.length >= slots48h;
   const precip48hRes = summarizePrecipitationWindow({
     series: hourlySeriesMap.get('precipitation') ?? null,
@@ -1608,7 +1698,6 @@ export function parseOpenMeteoForecastToEnvelope(
   });
   const precipitation48hSummary = hasFull48hWindow ? precip48hRes.summary : null;
   for (const reason of precip48hRes.invalidReasons) {
-    if (!hasFull48hWindow && reason === 'PRECIPITATION_WINDOW_DISCONTINUOUS') continue;
     pushBlockedReason(reason);
   }
 
@@ -1628,7 +1717,6 @@ export function parseOpenMeteoForecastToEnvelope(
       rain48hRes.hasMalformedInWindow)
   ) {
     for (const reason of rain48hRes.invalidReasons) {
-      if (!hasFull48hWindow && reason === 'PRECIPITATION_WINDOW_DISCONTINUOUS') continue;
       pushBlockedReason(reason);
     }
   }
@@ -1637,12 +1725,8 @@ export function parseOpenMeteoForecastToEnvelope(
   const popSeries = hourlySeriesMap.get('precipitation_probability');
   if (popSeries) {
     const popArr = popSeries.values;
-    const rawPopUnit = hourlyUnits.precipitation_probability;
-    const resolvedPopUnit =
-      typeof rawPopUnit === 'string' && rawPopUnit.trim().length > 0
-        ? rawPopUnit
-        : null;
-    // N-02: Require explicit '%' unit evidence; never default missing unit to '%'.
+    const resolvedPopUnit = resolveRawUnit(hourlyUnits.precipitation_probability);
+    // N-02 & D-03: Require exact literal '%' unit evidence; never default or trim units.
     const popUnitValid = resolvedPopUnit === '%';
     let presentCount = 0;
     let nonZeroCount = 0;
@@ -1717,12 +1801,8 @@ export function parseOpenMeteoForecastToEnvelope(
     const meta = SOIL_LAYER_METADATA[varName];
     if (!meta) continue;
     const arr = series.values;
-    const rawSoilUnit = hourlyUnits[varName];
-    const resolvedSoilUnit =
-      typeof rawSoilUnit === 'string' && rawSoilUnit.trim().length > 0
-        ? rawSoilUnit
-        : null;
-    // N-02: Require explicit volumetric soil-moisture unit evidence (m³/m³ or m3/m3).
+    const resolvedSoilUnit = resolveRawUnit(hourlyUnits[varName]);
+    // N-02 & D-03: Require exact volumetric soil-moisture unit evidence (m³/m³ or m3/m3).
     const soilUnitValid =
       resolvedSoilUnit !== null && SOIL_MOISTURE_UNITS.has(resolvedSoilUnit);
     const validVals = soilUnitValid

@@ -45,6 +45,15 @@ export const RESEARCH_ONLY_MODEL_IDS: ReadonlySet<string> = new Set([
   'icon_seamless',
 ]);
 
+/**
+ * Strict non-trimming non-empty string schema for provider unit tokens (D-03).
+ * Prevents Zod `.trim()` from mutating raw unit strings between
+ * computeEnvelopeHash() and WeatherIngestionEnvelopeSchema.safeParse().
+ */
+export const RawUnitStringSchema = z
+  .string()
+  .refine((s) => s.trim().length > 0, 'Unit string must not be empty or whitespace-only.');
+
 // --- Shared Companion Enums ---
 
 export const EnvelopePurposeSchema = z.enum([
@@ -158,7 +167,7 @@ export type VariableAvailabilityEntry = z.infer<typeof VariableAvailabilityEntry
 
 export const PrecipitationSeriesSummarySchema = z
   .object({
-    unit: NonEmptyStringSchema,
+    unit: RawUnitStringSchema,
     totalMmOrNull: z.number().finite().min(0).nullable(),
     windowFromUtc: UtcIsoTimestampSchema.nullable(),
     windowToUtc: UtcIsoTimestampSchema.nullable(),
@@ -190,7 +199,7 @@ export type PrecipitationSeriesSummary = z.infer<typeof PrecipitationSeriesSumma
 
 export const PrecipitationProbabilitySummarySchema = z
   .object({
-    unit: NonEmptyStringSchema,
+    unit: RawUnitStringSchema,
     maxPct: z.number().finite().min(0).max(100).nullable(),
     firstWindowPct: z.number().finite().min(0).max(100).nullable(),
     nonZeroCount: z.number().int().min(0),
@@ -225,7 +234,7 @@ export const ProviderEtoSummarySchema = z
   .object({
     valueMmDay: z.number().finite().min(0).nullable(),
     methodLabel: NonEmptyStringSchema,
-    unit: NonEmptyStringSchema,
+    unit: RawUnitStringSchema,
     sourceWindowFromUtc: UtcIsoTimestampSchema.nullable(),
     sourceWindowToUtc: UtcIsoTimestampSchema.nullable(),
     nonNullCount: z.number().int().min(0),
@@ -273,7 +282,7 @@ export const ModelledSoilMoistureLayerSchema = z
     layerName: NonEmptyStringSchema,
     depthTopCm: z.number().int().min(0),
     depthBottomCm: z.number().int().gt(0),
-    unit: NonEmptyStringSchema,
+    unit: RawUnitStringSchema,
     schemeOwner: SoilLayerSchemeOwnerSchema,
     isNativeToModel: z.boolean(),
     isAliasedToLayer: NonEmptyStringSchema.nullable(),
